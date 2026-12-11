@@ -1,0 +1,128 @@
+"""PxStat time codes: what they look like and the date each one stands for.
+
+A PxStat table has one time dimension, named ``TLIST(<frequency>)``, whose
+category codes spell the period compactly. The ones seen on the CSO's
+service (2026-12-11):
+
+==============  ===============  =================================
+Dimension       Code             Meaning
+==============  ===============  =================================
+``TLIST(A1)``   ``2025``         the calendar year 2025
+``TLIST(A1)``   ``2025-2026``    a year spanning two calendar years
+                                 (academic or financial year)
+``TLIST(Q1)``   ``2026Q3``       the third quarter of 2026
+``TLIST(M1)``   ``202610``       October 2026
+``TLIST(W1)``   ``2026W49``      ISO week 49 of 2026
+==============  ===============  =================================
+
+PxStat also defines half-years and days; their codes (``2026H1``,
+``20261211``) are read too. :func:`period_date` dates every period by its
+first day, the same rule the author's other wrappers use.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from typing import TYPE_CHECKING
+
+import pandas as pd
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+__all__ = ["FREQUENCIES", "frequency_of", "period_date"]
+
+#: The frequency codes inside ``TLIST(...)`` and their names.
+FREQUENCIES = {
+    "A1": "annual",
+    "H1": "half-yearly",
+    "Q1": "quarterly",
+    "M1": "monthly",
+    "W1": "weekly",
+    "D1": "daily",
+}
+
+# The name of a time dimension, such as ``TLIST(M1)``.
+_TLIST = re.compile(r"^TLIST\((\w+)\)$", re.IGNORECASE)
+
+# One pattern per code shape, with how its groups (all digits) give the
+# period's first day.
+_SHAPES: tuple[tuple[re.Pattern[str], Callable[..., dt.date]], ...] = (
+    # A year, or a year spanning two (2025-2026, 2025/26): 1 January.
+    (
+        re.compile(r"^(\d{4})(?:\s*[-/]\s*(?:\d{2}|\d{4}))?$"),
+        lambda y: dt.date(y, 1, 1),
+    ),
+    # A half-year (2026H1, also S1).
+    (
+        re.compile(r"^(\d{4})\s*[HS]([12])$", re.IGNORECASE),
+        lambda y, h: dt.date(y, 6 * h - 5, 1),
+    ),
+    # A quarter (2026Q3).
+    (
+        re.compile(r"^(\d{4})\s*Q([1-4])$", re.IGNORECASE),
+        lambda y, q: dt.date(y, 3 * q - 2, 1),
+    ),
+    # A month (202610, also 2026M10).
+    (re.compile(r"^(\d{4})M?(\d{2})$", re.IGNORECASE), lambda y, m: dt.date(y, m, 1)),
+    # An ISO week (2026W49): its Monday.
+    (
+        re.compile(r"^(\d{4})\s*W(\d{1,2})$", re.IGNORECASE),
+        lambda y, w: dt.date.fromisocalendar(y, w, 1),
+    ),
+    # A day (20261211).
+    (re.compile(r"^(\d{4})(\d{2})(\d{2})$"), dt.date),
+)
+
+
+def frequency_of(dimension_id: str) -> str | None:
+    """Return the frequency code of a time dimension's name.
+
+    Args:
+        dimension_id: A dimension id such as ``TLIST(M1)``.
+
+    Returns:
+        The code inside the parentheses (``"M1"``), or ``None`` when the id is
+        not a ``TLIST(...)`` time dimension.
+    """
+    match = _TLIST.match(dimension_id.strip())
+    return match.group(1).upper() if match else None
+
+
+def _first_day(code: str) -> dt.date | None:
+    """Return the first day of the period a time code spells.
+
+    Args:
+        code: The time code, stripped.
+
+    Returns:
+        The date, or ``None`` when the code has no known shape or names an
+        impossible date (month 13, week 54).
+    """
+    for pattern, build in _SHAPES:
+        if match := pattern.match(code):
+            try:
+                return build(*(int(g) for g in match.groups()))
+            except ValueError:
+                return None
+    return None
+
+
+def period_date(code: object) -> pd.Timestamp | None:
+    """Return the date a PxStat time code stands for: its period's first day.
+
+    A year (``2025``) is 1 January; a year spanning two calendar years
+    (``2025-2026``) is 1 January of the first; a half-year, quarter or month
+    its first day; an ISO week (``2026W49``) its Monday; a day itself.
+
+    Args:
+        code: The time code, as text (an int such as ``2025`` is read too).
+
+    Returns:
+        The date as a :class:`pandas.Timestamp`, or ``None`` when the code
+        has no known shape (the tidy frame then has ``NaT`` in ``date`` and
+        keeps the raw code in ``period``).
+    """
+    day = _first_day(str(code).strip())
+    return pd.Timestamp(day) if day is not None else None

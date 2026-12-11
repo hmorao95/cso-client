@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "cso-client: A typed Python wrapper for the CSO Ireland PxStat API"
+abstract: >-
+  A typed Python wrapper for the PxStat API of the Central Statistics Office
+  (CSO) Ireland that searches tables, reads their metadata and fetches tables
+  or server-side slices of them, and returns them as tidy pandas DataFrames.
+type: software
+authors:
+  - family-names: "Morão"
+    given-names: "Hugo"
+    email: "132693995+hmorao95@users.noreply.github.com"
+version: "0.1.0"
+date-released: "2026-12-11"
+license: MIT
+repository-code: "https://github.com/hmorao95/cso-client"
+url: "https://github.com/hmorao95/cso-client"
+keywords:
+  - statistics
+  - ireland
+  - cso
+  - pxstat
+  - json-stat

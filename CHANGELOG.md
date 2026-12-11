@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-11
+
+### Added
+
+- `CSOClient`, a typed wrapper over the CSO Ireland PxStat JSON-RPC API
+  (`https://ws.cso.ie/public/api.jsonrpc`, sent as GET), in English or Irish
+  (`lang="en"` or `"ga"`), usable as a context manager.
+- `search()` and `search_frame()`: full-text table search
+  (`Navigation_API.Search`).
+- `recent_tables()` and `recent_frame()`: tables released or revised since a
+  date (`ReadCollection`; seven days by default).
+- `metadata()` (`TableInfo`: dimensions, categories, units, release time,
+  notes, copyright, RESTful links) and `dimensions()` (every category as a
+  DataFrame).
+- `data()`: a whole table, or a slice filtered on the server by dimension and
+  category (codes or labels, checked against the metadata), with `start` /
+  `end` bounds and `last` N periods; the tidy shape with codes and labels
+  (`date`, `table`, `statistic`, `statistic_label`, one code and label column
+  per dimension, `period`, `value`, `unit`), `wide=True` (labels or codes as
+  column names) and `as_polars=True`. `dataset_raw()` returns the decoded
+  JSON-stat; `call()` any JSON-RPC method.
+- `period_date()`: PxStat time codes (`2025`, `2025-2026`, `2026H1`,
+  `2026Q3`, `202610`, `2026W49`, `20261211`) to dates.
+- `to_csv()`, `to_excel()` and `to_parquet()`, written through
+  `wrapkit.io.write_frame`.
+- `update_csv()` (incremental: skips the download when the table was not
+  released since the file was written; revision look-back) and
+  `new_observations()`.
+- Optional on-disk cache (off by default; six hours), retries with long
+  backoff, and two throttles: one data or metadata request every 20 s
+  (`CUBE_RATE_LIMIT`, under PxStat's default of 10 per 180 s) and one other
+  request per second (`RATE_LIMIT`).
+- `CSOError`, `CSOHTTPError`, `CSOThrottledError`, `CSORPCError`,
+  `TableNotFoundError` and `BlockedError` (a web page instead of data).
+- The `cso` command line (python-fire): `search`, `recent`, `metadata`,
+  `dimensions`, `data`, `to-csv`, `to-excel`, `to-parquet`, `update-csv`,
+  `new-observations`, with `--lang`, `--log-level`, `--log-file`,
+  `--requests-per-second`, `--cache-dir` and `--no-cache`; UTF-8 output when
+  piped on Windows.
+- Network-free test suite on trimmed recorded answers, one optional live
+  smoke test, Sphinx docs, CI, docs and release-triggered publish workflows.
+
+[Unreleased]: https://github.com/hmorao95/cso-client/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hmorao95/cso-client/releases/tag/v0.1.0

@@ -1,0 +1,254 @@
+"""Tests for the ``cso`` command line (python-fire), driven through ``main``."""
+
+from __future__ import annotations
+
+import io
+import logging
+import sys
+
+import pandas as pd
+import pytest
+import responses
+
+from cso.__main__ import _filters, _utf8_pipes, _whole, cli, main
+from tests.conftest import (
+    COLLECTION,
+    DATASET,
+    METADATA,
+    SEARCH,
+    add_cpi,
+    add_rpc,
+    body_of,
+)
+
+
+def test_filters_text_and_dict():
+    """Both spellings of ``--filters`` are read."""
+    assert _filters("statistic=CPM01C07;commodity_group=-,01;") == {
+        "statistic": "CPM01C07",
+        "commodity_group": "-,01",
+    }
+    assert _filters({"statistic": ["CPM01C07"]}) == {"statistic": ["CPM01C07"]}
+    assert _filters(None) is None
+    assert _filters("") is None
+    with pytest.raises(ValueError, match="--filters must look like"):
+        _filters("statistic")
+
+
+@pytest.mark.parametrize("bad", ["7", 7.5, True])
+def test_whole_numbers(bad):
+    """Only a whole number is accepted."""
+    with pytest.raises(ValueError, match="--last must be a whole number"):
+        _whole(bad, "last")
+
+
+@responses.activate
+def test_search(capsys):
+    """``cso search`` joins the words and prints CSV."""
+    add_rpc(SEARCH, "search_cpi")
+    out = main(["search", "consumer", "price", "index"])
+    frame = pd.read_csv(io.StringIO(out))
+    assert frame["table"].tolist() == ["CPM23", "CPA01", "CPM01"]
+    assert (
+        body_of(responses.calls[0].request)["params"]["Search"]
+        == "consumer price index"
+    )
+    assert "CPM23" in capsys.readouterr().out
+
+
+@responses.activate
+def test_recent():
+    """``cso recent --since`` sends the date."""
+    add_rpc(COLLECTION, "collection_recent")
+    out = main(["recent", "--since", "2026-12-11"])
+    assert len(pd.read_csv(io.StringIO(out))) == 3
+    assert body_of(responses.calls[0].request)["params"]["datefrom"] == "2026-12-11"
+
+
+@responses.activate
+def test_metadata():
+    """``cso metadata`` summarises the table."""
+    add_rpc(METADATA, "metadata_cpm01")
+    out = main(["metadata", "CPM01"])
+    assert out["frequency"] == "monthly"
+    assert out["periods"] == "202401 to 202512 (24)"
+    assert (
+        out["dimensions"]["C01779V03424"]
+        == "Commodity Group [commodity_group] (13 categories)"
+    )
+    assert out["updated"].startswith("2026-01-15T11:00")
+
+
+@responses.activate
+def test_metadata_without_time():
+    """A table without time or release time still summarises."""
+    add_rpc(
+        METADATA,
+        {
+            "jsonrpc": "2.0",
+            "result": {
+                "id": ["X"],
+                "dimension": {"X": {"category": {"index": ["1"]}}},
+                "extension": {"matrix": "X1"},
+            },
+            "id": "1",
+        },
+    )
+    out = main(["metadata", "X1"])
+    assert not out["periods"]
+    assert out["updated"] is None
+
+
+@responses.activate
+def test_dimensions():
+    """``cso dimensions`` lists the categories."""
+    add_rpc(METADATA, "metadata_cpm01")
+    frame = pd.read_csv(io.StringIO(main(["dimensions", "CPM01"])), dtype=str)
+    assert len(frame) == 45
+
+
+@responses.activate
+def test_data_with_text_filters():
+    """``--filters`` text, ``--last`` and a bare ``--wide`` before the table."""
+    add_cpi()
+    out = main(
+        [
+            "data",
+            "--wide",
+            "CPM01",
+            "--filters",
+            "statistic=CPM01C07;commodity_group=-,01",
+            "--last",
+            "2",
+        ]
+    )
+    params = body_of(responses.calls[1].request)["params"]
+    assert params["dimension"]["TLIST(M1)"]["category"]["index"] == ["202511", "202512"]
+    frame = pd.read_csv(io.StringIO(out))
+    assert frame.columns.tolist()[:2] == ["date", "period"]
+
+
+@responses.activate
+def test_data_with_dict_filters_keeps_codes():
+    """A dict filter keeps a leading-zero code such as 01 as text."""
+    add_cpi()
+    out = main(
+        [
+            "data",
+            "CPM01",
+            "--filters",
+            "{commodity_group: [01], statistic: CPM01C07}",
+            "--start",
+            "2025",
+            "--wide",
+            "--codes",
+        ]
+    )
+    params = body_of(responses.calls[1].request)["params"]
+    assert params["dimension"]["C01779V03424"]["category"]["index"] == ["01"]
+    assert "CPM01C07.01" in out.splitlines()[0]
+
+
+@responses.activate
+def test_writers(tmp_path):
+    """``to-csv``, ``to-excel`` and ``to-parquet`` write files and report."""
+    add_rpc(DATASET, "dataset_msa03")
+    csv, xlsx, parquet = (tmp_path / f"msa.{ext}" for ext in ("csv", "xlsx", "parquet"))
+    assert main(["to-csv", str(csv), "MSA03"]) == f"Wrote 240 rows to {csv}"
+    assert main(["to-excel", str(xlsx), "MSA03", "--wide"]) == f"Wrote 5 rows to {xlsx}"
+    assert main(["to-parquet", str(parquet), "MSA03"]) == f"Wrote {parquet}"
+    assert csv.is_file()
+    assert xlsx.is_file()
+    assert parquet.is_file()
+
+
+@responses.activate
+def test_update_csv_and_new_observations(tmp_path):
+    """``update-csv`` then ``new-observations`` on the same file."""
+    add_cpi()
+    path = tmp_path / "cpi.csv"
+    assert (
+        main(["update-csv", str(path), "CPM01", "--filters", "statistic=CPM01C07"])
+        == f"Added or revised 24 observations in {path}"
+    )
+    assert (
+        main(["update-csv", str(path), "--force", "--lookback-days", "0"])
+        == f"Added or revised 0 observations in {path}"
+    )
+    out = main(["new-observations", str(path)])
+    assert out.strip().startswith("date,table,statistic")
+    assert len(out.strip().splitlines()) == 1
+
+
+@responses.activate
+def test_cache_dir_flag(tmp_path):
+    """``--cache-dir`` stores answers; ``--no-cache`` turns it off."""
+    add_rpc(SEARCH, "search_cpi")
+    cache = tmp_path / "cache"
+    main(["--cache-dir", str(cache), "search", "cpi"])
+    main(["--cache-dir", str(cache), "search", "cpi"])
+    assert len(responses.calls) == 1
+    main(["--cache-dir", str(cache), "--no-cache", "search", "cpi"])
+    assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_unknown_table_is_a_clean_error(capsys):
+    """An unknown table prints one ``Error:`` line and exits 1."""
+    add_rpc(METADATA, "result_null")
+    with pytest.raises(SystemExit) as info:
+        main(["metadata", "NOPE99"])
+    assert info.value.code == 1
+    assert capsys.readouterr().err.strip() == "Error: Unknown CSO table: NOPE99"
+
+
+def test_bad_language_is_a_clean_error(capsys):
+    """An unknown language is reported, not a traceback."""
+    with pytest.raises(SystemExit):
+        main(["--lang", "fr", "search", "cpi"])
+    assert "lang must be one of en, ga" in capsys.readouterr().err
+
+
+@responses.activate
+def test_log_file_gets_debug_lines(tmp_path):
+    """``--log-file`` keeps a full DEBUG log, including the request."""
+    add_rpc(SEARCH, "search_cpi")
+    log_file = tmp_path / "cso.log"
+    main(["--log-file", str(log_file), "search", "cpi"])
+    for handler in logging.getLogger("cso").handlers:
+        handler.flush()
+    text = log_file.read_text("utf-8")
+    assert "GET PxStat.System.Navigation.Navigation_API.Search" in text
+    assert "HTTP 200 for Search" in text
+
+
+@responses.activate
+def test_console_entry_point_returns_none(monkeypatch, capsys):
+    """``cli()`` prints once and returns ``None``, so the script exits 0."""
+    add_rpc(SEARCH, "search_cpi")
+    monkeypatch.setattr("sys.argv", ["cso", "search", "cpi"])
+    assert cli() is None
+    captured = capsys.readouterr()
+    assert captured.out.count("CPM23") == 1
+    assert not captured.err
+
+
+def test_pipes_are_utf8(monkeypatch, tmp_path):
+    """Redirected stdout and stderr are switched to UTF-8; a console is not."""
+    files = [(tmp_path / name).open("w", encoding="cp1252") for name in ("out", "err")]
+    monkeypatch.setattr(sys, "__stdout__", files[0])
+    monkeypatch.setattr(sys, "__stderr__", files[1])
+    _utf8_pipes()
+    assert [f.encoding for f in files] == ["utf-8", "utf-8"]
+    for f in files:
+        f.close()
+
+    class Console(io.TextIOWrapper):
+        def isatty(self):  # ruff: ignore[unused-self] - overrides TextIOWrapper.isatty
+            return True
+
+    console = Console(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "__stdout__", console)
+    monkeypatch.setattr(sys, "__stderr__", None)
+    _utf8_pipes()
+    assert console.encoding == "cp1252"

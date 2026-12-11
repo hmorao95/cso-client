@@ -1,0 +1,1374 @@
+"""HTTP client for the Central Statistics Office (CSO) Ireland PxStat API.
+
+The public entry point is :class:`CSOClient`. It speaks PxStat's JSON-RPC
+interface (``https://ws.cso.ie/public/api.jsonrpc``), sending each call as a
+GET request with the JSON-RPC body in the ``data`` parameter, and returns
+typed models or tidy :class:`pandas.DataFrame` objects.
+
+Why JSON-RPC and not the RESTful URLs: only JSON-RPC filters a table on the
+server (a slice of ``CPM01`` is 1.3 kB, the whole table 344 kB), and only
+JSON-RPC offers the full-text table search. Sent as GET, a call is retried,
+throttled and cached like any other request. The RESTful download links of a
+table are kept in :attr:`cso.TableInfo.links`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, overload
+
+import pandas as pd
+import requests
+from wrapkit.cache import DiskCache, resolve_cache_dir
+from wrapkit.frames import as_polars as _to_polars
+from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
+from wrapkit.http import RateLimit, RetryPolicy, Throttle, get_with_retries, user_agent
+from wrapkit.incremental import read_existing, select_new, upsert
+from wrapkit.io import write_frame
+from wrapkit.log import package_logger
+
+from cso._version import __version__
+from cso.exceptions import (
+    BlockedError,
+    CSOHTTPError,
+    CSORPCError,
+    CSOThrottledError,
+    TableNotFoundError,
+)
+from cso.jsonstat import dims_of, to_tidy
+from cso.models import RecentTable, SearchResult, TableInfo
+from cso.periods import period_date
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from typing import Self
+
+    import polars as pl
+    from wrapkit.cache import CacheDir
+
+    from cso.models import Dimension
+
+DEFAULT_BASE_URL = "https://ws.cso.ie/public/api.jsonrpc"
+DEFAULT_TIMEOUT = 120.0
+# Cached answers stay fresh for six hours: the CSO publishes at 11:00 on
+# release days, and a cached table should not hide a release for long.
+DEFAULT_CACHE_TTL = 6 * 3600.0
+# update_csv re-checks this many days before each series' last stored date for
+# revisions: two years, enough for revised monthly and quarterly releases.
+DEFAULT_LOOKBACK_DAYS = 730
+# recent_tables looks back this many days when no date is given.
+DEFAULT_RECENT_DAYS = 7
+
+#: The languages the service answers in: English and Irish. A table without
+#: Irish metadata is served in English.
+LANGUAGES = ("en", "ga")
+
+#: The limit on data and metadata requests (``ReadDataset``, ``ReadMetadata``).
+#: The CSO publishes no number; PxStat itself throttles anonymous callers, by
+#: IP address and User-Agent, to 10 such requests per 180 seconds in its
+#: shipped configuration (``throttle.nonSubscribedCallLimit`` and
+#: ``nonSubscribedWindowSeconds``), answering HTTP 429 beyond that. One request
+#: every 20 s stays under it.
+CUBE_RATE_LIMIT = RateLimit(
+    per_minute=3,
+    source=(
+        "PxStat's default throttle, 10 anonymous ReadDataset/ReadMetadata "
+        "requests per 180 s (server/build/PxStat/init-db-pxstat.sql in "
+        "github.com/CSOIreland/PxStat, read 2026-12-11); the CSO publishes "
+        "no limit of its own"
+    ),
+)
+
+#: The limit on the other calls (search, collection), which PxStat does not
+#: throttle. The CSO publishes no limit; one request per second is polite.
+RATE_LIMIT = RateLimit(
+    requests_per_second=1.0,
+    source=(
+        "no published limit; client default (none is stated at "
+        "https://github.com/CSOIreland/PxStat/wiki or "
+        "https://www.cso.ie/en/aboutus/whoweare/copyrightpolicy/, read 2026-12-11)"
+    ),
+)
+
+# Retries for transient failures (429, 5xx, dropped connections). PxStat's
+# throttle window is three minutes, so the waits are long; a numeric
+# Retry-After is honoured in full up to two minutes. Every attempt also waits
+# on the throttle.
+RETRY_POLICY = RetryPolicy(max_retries=3, backoff=20.0, max_wait=90.0)
+
+# The JSON-RPC methods used.
+_SEARCH = "PxStat.System.Navigation.Navigation_API.Search"
+_COLLECTION = "PxStat.Data.Cube_API.ReadCollection"
+_METADATA = "PxStat.Data.Cube_API.ReadMetadata"
+_DATASET = "PxStat.Data.Cube_API.ReadDataset"
+# The methods PxStat throttles hard (see CUBE_RATE_LIMIT).
+_CUBE_METHODS = frozenset({_METADATA, _DATASET})
+# The format asked for: JSON-stat 2.0.
+_FORMAT = {"type": "JSON-stat", "version": "2.0"}
+
+_THROTTLED = 429
+# How many codes an unknown-category error lists.
+_SHOWN_CODES = 8
+
+# The package logger. As a library it only emits records; its NullHandler keeps
+# them silent until an application (or the CLI, see ``cso.__main__``) attaches
+# a handler, e.g. ``logging.getLogger("cso").setLevel("DEBUG")``. The service
+# is public and keyless, so there is nothing to redact.
+_log = package_logger("cso")
+
+
+class CSOClient:
+    """A thin, typed wrapper over the CSO's PxStat API.
+
+    Example:
+        >>> client = CSOClient()
+        >>> df = client.data("CPM01", {"statistic": "CPM01C07"}, start="2024")
+        >>> df.columns.tolist()[:4]
+        ['date', 'table', 'statistic', 'statistic_label']
+
+    The client can be used as a context manager to ensure the underlying HTTP
+    session is closed::
+
+        with CSOClient() as client:
+            hits = client.search("consumer price index")
+    """
+
+    def __init__(  # ruff: ignore[too-many-parameters] - keyword-only configuration
+        self,
+        *,
+        base_url: str = DEFAULT_BASE_URL,
+        lang: str = "en",
+        timeout: float = DEFAULT_TIMEOUT,
+        session: requests.Session | None = None,
+        requests_per_second: float | None = None,
+        cache_dir: CacheDir = None,
+        cache_ttl: float = DEFAULT_CACHE_TTL,
+    ) -> None:
+        """Configure the client.
+
+        Args:
+            base_url: The JSON-RPC endpoint.
+            lang: Language of labels and metadata, ``"en"`` (default) or
+                ``"ga"`` (Irish; case-insensitive).
+            timeout: Per-request timeout in seconds (large tables take a
+                while to build on the server).
+            session: An existing :class:`requests.Session` to reuse. When
+                omitted, the client creates and owns one.
+            requests_per_second: Request rate. ``None`` (default) or ``0``
+                means the limits: :data:`CUBE_RATE_LIMIT` (one data or
+                metadata request every 20 s) and :data:`RATE_LIMIT` (one
+                search or collection request per second). A slower rate is
+                allowed; a faster one raises. Every client shares one budget.
+            cache_dir: Directory of an on-disk answer cache. Off by default
+                (``None``): every call asks the service. Pass a folder, or
+                :data:`wrapkit.cache.DEFAULT_CACHE_DIR` for ``~/.cache/cso``.
+            cache_ttl: Seconds a cached answer stays fresh (six hours by
+                default); ``0`` always asks the service again.
+
+        Raises:
+            ValueError: If ``lang`` is not ``"en"`` or ``"ga"``.
+            RateLimitError: If ``requests_per_second`` is faster than
+                :data:`RATE_LIMIT` (``wrapkit.http.RateLimitError``).
+        """  # ruff: ignore[extraneous-docstring-exception] - RateLimitError propagates from wrapkit Throttle
+        language = str(lang).strip().lower()
+        if language not in LANGUAGES:
+            msg = f"lang must be one of {', '.join(LANGUAGES)}, got {lang!r}."
+            raise ValueError(msg)
+        self.lang = language
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        # Reuse the caller's session when given; otherwise create one we own
+        # and are responsible for closing.
+        self._session = session or requests.Session()
+        self._owns_session = session is None
+        self._headers = {
+            "User-Agent": user_agent(
+                "cso-client", __version__, "https://github.com/hmorao95/cso-client"
+            )
+        }
+        # Two throttles, each shared by every client in the process: the
+        # strict one gates the calls PxStat throttles, the other the rest.
+        # Retries wait their turn; cache hits do not.
+        self._throttle = Throttle(
+            requests_per_second, _log, limit=RATE_LIMIT, key="ws.cso.ie"
+        )
+        slower = bool(requests_per_second) and (
+            1.0 / float(requests_per_second or 1.0) > CUBE_RATE_LIMIT.interval
+        )
+        self._cube_throttle = Throttle(
+            requests_per_second if slower else None,
+            _log,
+            limit=CUBE_RATE_LIMIT,
+            key="ws.cso.ie/cube",
+        )
+        self._cache = DiskCache(
+            resolve_cache_dir(cache_dir, "cso"), cache_ttl, logger=_log
+        )
+
+    def __enter__(self) -> Self:
+        """Return ``self`` for use in a ``with`` block."""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Close the session on context-manager exit."""
+        self.close()
+
+    def close(self) -> None:
+        """Close the underlying HTTP session if this client created it."""
+        if self._owns_session:
+            self._session.close()
+
+    # -- low-level ---------------------------------------------------------
+
+    def call(self, method: str, params: dict[str, Any]) -> Any:
+        """Call a JSON-RPC method (or read the cache) and return its result.
+
+        The request is a GET with the JSON-RPC body in the ``data`` query
+        parameter, which PxStat accepts like a POST.
+
+        Args:
+            method: The method, such as ``PxStat.Data.Cube_API.ReadDataset``.
+            params: Its parameters.
+
+        Returns:
+            The decoded ``result`` member (``None`` when the service found
+            nothing, as for an unknown table).
+
+        Raises:
+            CSOThrottledError: If the service keeps answering HTTP 429.
+            CSOHTTPError: If the response status is not a success code.
+            BlockedError: If the service answers with a web page.
+            CSORPCError: If the answer holds a JSON-RPC ``error``.
+            ValueError: If a success response is not JSON-RPC.
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _result_of
+        body = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
+        query = [("data", json.dumps(body, ensure_ascii=False, separators=(",", ":")))]
+        hit, cached = self._cache.get(method, query)
+        if hit:
+            return cached
+        _log.debug("GET %s %s", method, json.dumps(params, ensure_ascii=False))
+        response = get_with_retries(
+            self._session,
+            self.base_url,
+            policy=RETRY_POLICY,
+            throttle=self._cube_throttle if method in _CUBE_METHODS else self._throttle,
+            logger=_log,
+            label=method.rsplit(".", 1)[-1],
+            params=query,
+            headers=self._headers,
+            timeout=self.timeout,
+        )
+        response.encoding = "utf-8"
+        result = _result_of(response, method, self.base_url)
+        # Only answers that found something are stored.
+        if result is not None:
+            self._cache.put(method, query, result)
+        return result
+
+    # -- discovery ---------------------------------------------------------
+
+    def search(self, query: str) -> list[SearchResult]:
+        """Search the tables by keyword (title, subject, product, variables).
+
+        Args:
+            query: Words to look for, such as ``"consumer price index"``.
+
+        Returns:
+            The matching tables, in the service's order (most relevant first).
+
+        Raises:
+            ValueError: If ``query`` is blank.
+        """
+        text = str(query).strip()
+        if not text:
+            msg = "Give some words to search for."
+            raise ValueError(msg)
+        result = self.call(_SEARCH, {"Search": text, "LngIsoCode": self.lang})
+        hits = [SearchResult.from_dict(r) for r in _objects(result)]
+        _log.info("Search %r: %d tables", text, len(hits))
+        return hits
+
+    def search_frame(self, query: str) -> pd.DataFrame:
+        """Search the tables and return one row per table.
+
+        Args:
+            query: Words to look for (see :meth:`search`).
+
+        Returns:
+            Columns ``table``, ``title``, ``subject``, ``product``,
+            ``frequency``, ``first_period``, ``last_period``, ``released``,
+            ``copyright`` and ``archived``.
+        """
+        rows = [
+            {
+                "table": r.code,
+                "title": r.title,
+                "subject": r.subject,
+                "product": r.product,
+                "frequency": r.frequency,
+                "first_period": r.first_period,
+                "last_period": r.last_period,
+                "released": pd.Timestamp(r.released) if r.released else pd.NaT,
+                "copyright": r.copyright,
+                "archived": r.archived,
+            }
+            for r in self.search(query)
+        ]
+        return pd.DataFrame(rows, columns=_SEARCH_COLUMNS)
+
+    def recent_tables(self, since: str | dt.date | None = None) -> list[RecentTable]:
+        """List the tables released or revised since a date (``ReadCollection``).
+
+        Args:
+            since: The first day to include (``"2026-12-01"`` or a date); by
+                default the last seven days. The service fails (HTTP 500) when
+                asked for every table at once, so a date is always sent.
+
+        Returns:
+            One :class:`RecentTable` per table, newest release first.
+        """
+        day = _day(since)
+        result = self.call(_COLLECTION, {"language": self.lang, "datefrom": day})
+        items = (result or {}).get("link", {}).get("item") if result else None
+        tables = [RecentTable.from_dict(i) for i in _objects(items)]
+        tables.sort(
+            key=lambda t: t.updated or dt.datetime.min.replace(tzinfo=dt.UTC),
+            reverse=True,
+        )
+        _log.info("%d tables released since %s", len(tables), day)
+        return tables
+
+    def recent_frame(self, since: str | dt.date | None = None) -> pd.DataFrame:
+        """List the recently released tables as a DataFrame.
+
+        Args:
+            since: The first day to include (see :meth:`recent_tables`).
+
+        Returns:
+            Columns ``table``, ``label``, ``updated`` (UTC), ``time_dimension``,
+            ``first_period``, ``last_period`` and ``copyright``.
+        """
+        rows = [
+            {
+                "table": t.code,
+                "label": t.label,
+                "updated": pd.Timestamp(t.updated) if t.updated else pd.NaT,
+                "time_dimension": t.time_dimension,
+                "first_period": t.periods[0] if t.periods else "",
+                "last_period": t.periods[-1] if t.periods else "",
+                "copyright": t.copyright,
+            }
+            for t in self.recent_tables(since)
+        ]
+        return pd.DataFrame(rows, columns=_RECENT_COLUMNS)
+
+    # -- metadata ----------------------------------------------------------
+
+    def metadata(self, table: str) -> TableInfo:
+        """Fetch a table's metadata: dimensions, categories, units, release.
+
+        Args:
+            table: The table (matrix) code, such as ``"CPM01"``.
+
+        Returns:
+            The :class:`TableInfo`.
+
+        Raises:
+            TableNotFoundError: If the CSO has no such table.
+        """
+        code = _table_code(table)
+        result = self.call(
+            _METADATA, {"matrix": code, "language": self.lang, "format": _FORMAT}
+        )
+        if not isinstance(result, dict):
+            raise TableNotFoundError(code)
+        return TableInfo.from_dict(result)
+
+    def dimensions(self, table: str | TableInfo) -> pd.DataFrame:
+        """List every category of every dimension of a table.
+
+        Args:
+            table: A table code, or metadata already fetched.
+
+        Returns:
+            One row per category: ``dimension`` (the id), ``dimension_label``,
+            ``role`` (``metric``, ``time`` or ``classification``), ``column``
+            (its column in the tidy frame), ``code``, ``label`` and ``unit``
+            (statistics only).
+        """
+        info = table if isinstance(table, TableInfo) else self.metadata(table)
+        rows = [
+            {
+                "dimension": dim.id,
+                "dimension_label": dim.label,
+                "role": dim.role,
+                "column": dim.column,
+                "code": code,
+                "label": dim.label_of(code),
+                "unit": dim.units.get(code, ""),
+            }
+            for dim in info.dimensions
+            for code in dim.codes
+        ]
+        return pd.DataFrame(rows, columns=_DIMENSION_COLUMNS)
+
+    # -- data --------------------------------------------------------------
+
+    def dataset_raw(
+        self, table: str, selection: Mapping[str, Iterable[str]] | None = None
+    ) -> dict[str, Any]:
+        """Fetch a table, or a slice of it, as the decoded JSON-stat 2.0 dataset.
+
+        Args:
+            table: The table code.
+            selection: Dimension id to the category codes to keep, exactly as
+                the service names them; a dimension left out is kept whole.
+                ``None`` fetches the whole table.
+
+        Returns:
+            The dataset.
+
+        Raises:
+            TableNotFoundError: If the CSO has no such table.
+        """
+        code = _table_code(table)
+        chosen = {str(k): [str(c) for c in v] for k, v in (selection or {}).items()}
+        params = {
+            "class": "query",
+            "id": list(chosen),
+            "dimension": {k: {"category": {"index": v}} for k, v in chosen.items()},
+            "extension": {
+                "matrix": code,
+                "language": {"code": self.lang},
+                "format": _FORMAT,
+            },
+            "version": "2.0",
+        }
+        result = self.call(_DATASET, params)
+        if not isinstance(result, dict):
+            raise TableNotFoundError(code)
+        return result
+
+    @overload
+    def data(
+        self,
+        table: str,
+        filters: Mapping[str, Any] | None = ...,
+        *,
+        start: str | None = ...,
+        end: str | None = ...,
+        last: int | None = ...,
+        wide: bool = ...,
+        labels: bool = ...,
+        as_polars: Literal[False] = ...,
+    ) -> pd.DataFrame: ...
+
+    @overload
+    def data(
+        self,
+        table: str,
+        filters: Mapping[str, Any] | None = ...,
+        *,
+        start: str | None = ...,
+        end: str | None = ...,
+        last: int | None = ...,
+        wide: bool = ...,
+        labels: bool = ...,
+        as_polars: Literal[True],
+    ) -> pl.DataFrame: ...
+
+    def data(  # ruff: ignore[too-many-parameters] - keyword-only options
+        self,
+        table: str,
+        filters: Mapping[str, Any] | None = None,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        last: int | None = None,
+        wide: bool = False,
+        labels: bool = True,
+        as_polars: bool = False,
+    ) -> pd.DataFrame | pl.DataFrame:
+        """Fetch a table's observations as a tidy (or wide) DataFrame.
+
+        Without ``filters``, ``start``, ``end`` or ``last`` the whole table is
+        fetched in one request. With any of them the table's metadata is read
+        first (one more request), the filters are checked against it, and only
+        the slice asked for is fetched: the CSO filters on the server.
+
+        Args:
+            table: The table code, such as ``"CPM01"``.
+            filters: Dimension to categories, such as
+                ``{"statistic": "CPM01C07", "Commodity Group": ["-", "01"]}``.
+                A dimension is named by its id (``C01779V03424``), its label
+                (``Commodity Group``) or its tidy column (``commodity_group``);
+                a category by its code or its label. A text with commas that
+                is not itself a code or label is split into several. Time may
+                be filtered here too (``{"time": ["202511", "202512"]}``).
+            start: Keep periods starting on or after this date or period
+                (``"2020"``, ``"2020-Q2"``, ``"2020-06"``, ``"2020-06-15"``).
+            end: Keep periods up to this date or period; a period covers all
+                of it (``"2024"`` keeps all of 2024).
+            last: Keep only the latest ``last`` periods (after ``start`` and
+                ``end``).
+            wide: Pivot to ``date``, ``period`` and one column per series.
+            labels: Name the wide columns by their labels (``True``,
+                default) or their codes.
+            as_polars: Return a :class:`polars.DataFrame` (requires the
+                ``polars`` extra).
+
+        Returns:
+            The tidy long shape: ``date`` (``datetime64[ns]``, the first day
+            of the period; see :func:`cso.periods.period_date`), ``table``,
+            ``statistic`` and ``statistic_label``, a code and a ``_label``
+            column per classification (``commodity_group``,
+            ``commodity_group_label``), ``period`` (the raw time code),
+            ``value`` (``float64``, NaN where the CSO has no figure) and
+            ``unit`` (the statistic's unit). With ``wide=True``, one column
+            per series.
+
+        Raises:
+            TableNotFoundError: If the CSO has no such table.
+            ValueError: If a filter names an unknown dimension or category, or
+                a bound cannot be parsed.
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by the helpers
+        whole = not filters and start is None and end is None and last is None
+        if whole:
+            dataset = self.dataset_raw(table)
+            info = TableInfo.from_dict(dataset)
+            frame = to_tidy(dataset, info)
+        else:
+            info = self.metadata(table)
+            frame = self._slice(info, filters, start=start, end=end, last=last)
+        _log.info("Fetched %d observations of table %s", len(frame), info.code)
+        if wide:
+            frame = to_wide(frame, info, labels=labels)
+        return _to_polars(frame, "cso-client") if as_polars else frame
+
+    def _slice(
+        self,
+        info: TableInfo,
+        filters: Mapping[str, Any] | None,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        last: int | None = None,
+    ) -> pd.DataFrame:
+        """Fetch the slice of a table that the filters and bounds select.
+
+        Args:
+            info: The table's metadata.
+            filters: See :meth:`data`.
+            start: See :meth:`data`.
+            end: See :meth:`data`.
+            last: See :meth:`data`.
+
+        Returns:
+            The tidy frame (empty, with no request, when nothing is selected).
+        """
+        selection = resolve_filters(info, filters)
+        bounds = _bounds(start, end)
+        time = info.time
+        if time is not None and (bounds != (None, None) or last is not None):
+            codes = selection.get(time.id, list(time.codes))
+            selection[time.id] = _periods_within(codes, bounds, last)
+        if any(not codes for codes in selection.values()):
+            _log.info("Nothing in table %s matches the filters", info.code)
+            return empty_tidy(dims_of(info))
+        dataset = self.dataset_raw(info.code, selection)
+        return _filter_dates(to_tidy(dataset, info), bounds)
+
+    def to_csv(  # ruff: ignore[too-many-parameters] - keyword-only options
+        self,
+        path: str | Path,
+        table: str,
+        filters: Mapping[str, Any] | None = None,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        last: int | None = None,
+        wide: bool = False,
+    ) -> int:
+        """Fetch observations and write them to a CSV file.
+
+        Args:
+            path: Destination CSV path.
+            table: The table code.
+            filters: See :meth:`data`.
+            start: See :meth:`data`.
+            end: See :meth:`data`.
+            last: See :meth:`data`.
+            wide: Write one column per series.
+
+        Returns:
+            The number of rows written.
+        """
+        frame = self.data(table, filters, start=start, end=end, last=last, wide=wide)
+        write_frame(frame, path, "csv")
+        _log.info("Wrote %d rows to %s", len(frame), path)
+        return len(frame)
+
+    def to_excel(  # ruff: ignore[too-many-parameters] - keyword-only options
+        self,
+        path: str | Path,
+        table: str,
+        filters: Mapping[str, Any] | None = None,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        last: int | None = None,
+        wide: bool = False,
+    ) -> int:
+        """Fetch observations and write them to an Excel workbook (sheet ``data``).
+
+        Args:
+            path: Destination ``.xlsx`` path.
+            table: The table code.
+            filters: See :meth:`data`.
+            start: See :meth:`data`.
+            end: See :meth:`data`.
+            last: See :meth:`data`.
+            wide: Write one column per series.
+
+        Returns:
+            The number of rows written.
+        """
+        frame = self.data(table, filters, start=start, end=end, last=last, wide=wide)
+        write_frame(frame, path, "excel")
+        _log.info("Wrote %d rows to %s", len(frame), path)
+        return len(frame)
+
+    def to_parquet(  # ruff: ignore[too-many-parameters] - keyword-only options
+        self,
+        path: str | Path,
+        table: str,
+        filters: Mapping[str, Any] | None = None,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        last: int | None = None,
+        wide: bool = False,
+    ) -> Path:
+        """Fetch observations and write them to a Parquet file.
+
+        Args:
+            path: Destination ``.parquet`` path.
+            table: The table code.
+            filters: See :meth:`data`.
+            start: See :meth:`data`.
+            end: See :meth:`data`.
+            last: See :meth:`data`.
+            wide: Write one column per series.
+
+        Returns:
+            The path that was written.
+        """
+        frame = self.data(table, filters, start=start, end=end, last=last, wide=wide)
+        written = write_frame(frame, path, "parquet")
+        _log.info("Wrote %d rows to %s", len(frame), written)
+        return written
+
+    # -- incremental -------------------------------------------------------
+
+    def new_observations(
+        self,
+        existing: pd.DataFrame | str | Path,
+        table: str | None = None,
+        filters: Mapping[str, Any] | None = None,
+    ) -> pd.DataFrame:
+        """Return only the observations newer than what ``existing`` holds.
+
+        For each series (one combination of statistic and classification
+        codes) the latest stored period is the cutoff and only later periods
+        are returned; series absent from ``existing`` come in full. Unlike
+        :meth:`update_csv`, revised older values are not looked for.
+
+        Args:
+            existing: A tidy DataFrame or a CSV written by this library, for
+                one table.
+            table: The table; read from ``existing`` when ``None``.
+            filters: The slice to check (see :meth:`data`); by default the
+                codes ``existing`` holds.
+
+        Returns:
+            Only the new rows, in the tidy shape.
+        """
+        stored = _load_existing(existing)
+        info = self.metadata(_stored_table(stored, table))
+        return self._fetch_after(info, stored, filters, lookback_days=None)
+
+    def update_csv(
+        self,
+        path: str | Path,
+        table: str | None = None,
+        filters: Mapping[str, Any] | None = None,
+        *,
+        lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+        force: bool = False,
+    ) -> pd.DataFrame:
+        """Incrementally update a tidy CSV file of one table in place.
+
+        The first run (file missing) writes the slice asked for. Later runs
+        read the table's metadata (one request) and, when the table has not
+        been released since the file was last written and no new ``filters``
+        are given, stop there. Otherwise they fetch, for each stored series,
+        the periods from ``lookback_days`` before its last stored date onwards
+        and compare them with the file, since the CSO revises recent figures:
+        new periods are appended and revised values (or labels and units)
+        overwrite the stored ones; older history is kept as stored. Series not
+        yet in the file are added in full. The file is left untouched when
+        nothing is new or revised.
+
+        Args:
+            path: The CSV file to create or update.
+            table: The table; required on the first run, otherwise read from
+                the file.
+            filters: The slice (see :meth:`data`); by default the codes the
+                file already holds.
+            lookback_days: Days before each series' last stored date that are
+                re-checked for revisions (two years by default; ``0``
+                re-checks only the last stored period).
+            force: Fetch even when the table looks unchanged since the file
+                was written.
+
+        Returns:
+            The rows newly added or revised (empty when the file was current).
+
+        Raises:
+            ValueError: If ``lookback_days`` is negative.
+        """
+        if lookback_days < 0:
+            msg = f"lookback_days must be zero or more, got {lookback_days!r}"
+            raise ValueError(msg)
+        csv_path = Path(path)
+        existed = csv_path.exists() and csv_path.stat().st_size > 0
+        stored = _load_existing(csv_path if existed else None)
+        info = self.metadata(_stored_table(stored, table))
+        if existed and not force and not filters and _unchanged_since(info, csv_path):
+            _log.info("%s is already up to date (%s unchanged)", csv_path, info.code)
+            return empty_tidy(dims_of(info))
+        _check_columns(stored, info)
+        fresh = self._fetch_after(info, stored, filters, lookback_days=lookback_days)
+        dims = dims_of(info)
+        keys = _key_columns(info)
+        compared = [c for c in [*dims, "value", "unit"] if c not in keys]
+        changed = select_new(fresh, stored, keys, compared, date_cols=[])
+        if changed.empty and existed:
+            _log.info("%s is already up to date", csv_path)
+            return changed
+        combined = (
+            changed
+            if stored.empty
+            else upsert(stored, changed, keys, date_cols=["date"])
+        )
+        write_frame(tidy_frame(combined, dims), csv_path, "csv")
+        _log.info(
+            "Added or revised %d observations in %s (%d rows total)",
+            len(changed),
+            csv_path,
+            len(combined),
+        )
+        return changed
+
+    def _fetch_after(
+        self,
+        info: TableInfo,
+        stored: pd.DataFrame,
+        filters: Mapping[str, Any] | None,
+        *,
+        lookback_days: int | None,
+    ) -> pd.DataFrame:
+        """Fetch the slice, keeping rows past each stored series' cutoff.
+
+        The cutoff is the latest date ``stored`` holds for the series. With
+        ``lookback_days=None`` only rows strictly after it are kept; otherwise
+        rows on or after ``lookback_days`` before it, so revised values can be
+        compared. Series absent from ``stored`` are kept in full. When every
+        series is stored, the fetch starts at the earliest cutoff.
+
+        Args:
+            info: The table's metadata.
+            stored: The stored rows of this table (possibly empty).
+            filters: The slice; the stored codes when ``None``.
+            lookback_days: Days re-checked before the cutoff, or ``None`` for a
+                strictly-newer cutoff.
+
+        Returns:
+            The fetched rows past each series' cutoff, in the tidy shape.
+
+        """
+        wanted = filters or _stored_filters(info, stored)
+        series = _series_columns(info)
+        last_seen: dict[str, pd.Timestamp] = {}
+        if not stored.empty:
+            dated = stored.assign(date=pd.to_datetime(stored["date"])).dropna(
+                subset=["date"]
+            )
+            if not dated.empty:
+                maxima = dated.groupby(_series_key(dated, series))["date"].max()
+                last_seen = {str(k): pd.Timestamp(v) for k, v in maxima.items()}
+        window = pd.Timedelta(days=lookback_days or 0)
+        start = None
+        if last_seen and not filters:
+            start = (min(last_seen.values()) - window).date().isoformat()
+        fresh = self._slice(info, wanted, start=start)
+        if not fresh.empty and last_seen:
+            cutoff = pd.to_datetime(_series_key(fresh, series).map(last_seen))
+            after = (
+                fresh["date"] > cutoff
+                if lookback_days is None
+                else fresh["date"] >= cutoff - window
+            )
+            fresh = fresh[(cutoff.isna() | after).to_numpy()].reset_index(drop=True)
+        _log.debug("%d observations past the stored cutoff", len(fresh))
+        return fresh
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+_SEARCH_COLUMNS = [
+    "table",
+    "title",
+    "subject",
+    "product",
+    "frequency",
+    "first_period",
+    "last_period",
+    "released",
+    "copyright",
+    "archived",
+]
+_RECENT_COLUMNS = [
+    "table",
+    "label",
+    "updated",
+    "time_dimension",
+    "first_period",
+    "last_period",
+    "copyright",
+]
+_DIMENSION_COLUMNS = [
+    "dimension",
+    "dimension_label",
+    "role",
+    "column",
+    "code",
+    "label",
+    "unit",
+]
+
+
+def _result_of(response: requests.Response, method: str, url: str) -> Any:
+    """Check an answer and return its JSON-RPC ``result``.
+
+    Args:
+        response: The final answer (after retries).
+        method: The JSON-RPC method called.
+        url: The endpoint, for messages (the query holds the request body).
+
+    Returns:
+        The ``result`` member.
+
+    Raises:
+        CSOThrottledError: On HTTP 429.
+        BlockedError: If the body is a web page (a bot challenge, a firewall
+            block or a maintenance page), whatever the status.
+        CSOHTTPError: On any other failure status.
+        CSORPCError: If the answer holds an ``error`` member.
+        ValueError: If a success body is not a JSON-RPC answer.
+    """
+    text = response.text or ""
+    if text.lstrip()[:1] == "<" or "html" in response.headers.get("Content-Type", ""):
+        msg = (
+            f"The CSO answered {url} with a web page (HTTP {response.status_code}) "
+            "instead of data: a bot challenge, a block or maintenance. Try again "
+            "later, from a browser if need be; this client does not get past it."
+        )
+        raise BlockedError(msg)
+    detail = " ".join(text.split())[:200]
+    if response.status_code == _THROTTLED:
+        raise CSOThrottledError(response.status_code, url, detail or "throttled")
+    if not response.ok:
+        raise CSOHTTPError(response.status_code, url, detail)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        msg = f"The CSO answered {method} with a body that is not JSON."
+        raise ValueError(msg) from exc
+    if not isinstance(payload, dict):
+        msg = f"Unexpected CSO answer to {method}: not a JSON-RPC object."
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error] - a malformed answer is a ValueError, as everywhere here
+    error = payload.get("error")
+    if error:
+        info = error if isinstance(error, dict) else {"message": str(error)}
+        code = info.get("code")
+        raise CSORPCError(
+            method,
+            code if isinstance(code, int) else None,
+            str(info.get("message") or info.get("data") or "unknown error"),
+        )
+    return payload.get("result")
+
+
+def _objects(items: Any) -> list[dict[str, Any]]:
+    """Return the objects of a JSON list, ignoring anything else.
+
+    Args:
+        items: The decoded JSON (a list, or ``None``).
+
+    Returns:
+        Its object members.
+    """
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _table_code(table: object) -> str:
+    """Validate a table code.
+
+    Args:
+        table: The code given.
+
+    Returns:
+        The code, stripped.
+
+    Raises:
+        ValueError: If it is blank.
+    """
+    code = str(table or "").strip()
+    if not code:
+        msg = "Give a CSO table code, such as CPM01."
+        raise ValueError(msg)
+    return code
+
+
+def _day(since: str | dt.date | None) -> str:
+    """Turn the ``since`` argument into the service's ``YYYY-MM-DD``.
+
+    Args:
+        since: A date, an ISO date text, or ``None`` for seven days ago.
+
+    Returns:
+        The day as text.
+
+    Raises:
+        ValueError: If the text is not a date.
+    """
+    if since is None:
+        return (
+            dt.datetime.now(dt.UTC).date() - dt.timedelta(DEFAULT_RECENT_DAYS)
+        ).isoformat()
+    if isinstance(since, dt.datetime):
+        return since.date().isoformat()
+    if isinstance(since, dt.date):
+        return since.isoformat()
+    try:
+        return dt.date.fromisoformat(str(since).strip()).isoformat()
+    except ValueError as exc:
+        msg = f"since must be a date such as 2026-12-01, got {since!r}."
+        raise ValueError(msg) from exc
+
+
+def _values(raw: object) -> list[str]:
+    """Turn one filter's value into a list of texts.
+
+    Args:
+        raw: A text, a number, or an iterable of them.
+
+    Returns:
+        The values, stripped, blanks dropped.
+    """
+    items: list[object] = (
+        list(raw) if isinstance(raw, Iterable) and not isinstance(raw, str) else [raw]
+    )
+    return [str(v).strip() for v in items if str(v).strip()]
+
+
+def _match(dim: Dimension, value: str) -> str | None:
+    """Return the code ``value`` names in a dimension: a code or a label.
+
+    Args:
+        dim: The dimension.
+        value: A code or label.
+
+    Returns:
+        The code, or ``None`` when nothing matches.
+    """
+    if value in dim.codes:
+        return value
+    folded = value.casefold()
+    for code in dim.codes:
+        if dim.label_of(code).strip().casefold() == folded or code.casefold() == folded:
+            return code
+    return None
+
+
+def resolve_filters(
+    info: TableInfo, filters: Mapping[str, Any] | None
+) -> dict[str, list[str]]:
+    """Translate filters into the category codes of each dimension.
+
+    Args:
+        info: The table's metadata.
+        filters: Dimension (id, label or column) to categories (codes or
+            labels); a text with commas that is no code or label itself is
+            split.
+
+    Returns:
+        Dimension id to codes, in the table's order of categories.
+
+    Raises:
+        ValueError: If a dimension or a category is unknown.
+    """
+    selection: dict[str, list[str]] = {}
+    for key, raw in (filters or {}).items():
+        try:
+            dim = info.dimension(str(key))
+        except KeyError as exc:
+            raise ValueError(exc.args[0]) from exc
+        chosen: set[str] = set()
+        unknown: list[str] = []
+        for value in _values(raw):
+            code = _match(dim, value)
+            parts = [p.strip() for p in value.split(",") if p.strip()]
+            if code is None and len(parts) > 1:
+                codes = [_match(dim, p) for p in parts]
+                unknown += [p for p, c in zip(parts, codes, strict=True) if c is None]
+                chosen.update(c for c in codes if c is not None)
+            elif code is None:
+                unknown.append(value)
+            else:
+                chosen.add(code)
+        if unknown:
+            shown = dim.codes[:_SHOWN_CODES]
+            more = ", ..." if len(dim.codes) > _SHOWN_CODES else ""
+            sample = ", ".join(shown) + more
+            msg = (
+                f"Unknown {dim.label} ({dim.id}) in table {info.code}: "
+                f"{', '.join(unknown)}. Its codes are {sample}."
+            )
+            raise ValueError(msg)
+        previous = set(selection.get(dim.id, chosen))
+        selection[dim.id] = [c for c in dim.codes if c in chosen and c in previous]
+    return selection
+
+
+def _bounds(
+    start: str | None, end: str | None
+) -> tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None]:
+    """Parse the ``start`` and ``end`` bounds.
+
+    Args:
+        start: Lower bound text, or ``None``.
+        end: Upper bound text, or ``None``.
+
+    Returns:
+        The first instant of ``start``, and the upper bound with whether it is
+        inclusive: a period (year, quarter, month) ends at the exclusive start
+        of the next one; a full date is inclusive.
+    """
+    low = period_start(str(start)) if start is not None else None
+    high: tuple[pd.Timestamp, bool] | None = None
+    if end is not None:
+        label = str(end)
+        bound = period_end(label)
+        high = (bound, bound == period_start(label))
+    return low, high
+
+
+def _within(
+    date: object,
+    bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
+) -> bool:
+    """Tell whether a period's date is within the bounds.
+
+    Args:
+        date: The period's first day (``None`` or ``NaT`` when unknown).
+        bounds: As :func:`_bounds` returns.
+
+    Returns:
+        ``True`` when within; an unknown date is within only without bounds.
+    """
+    low, high = bounds
+    # NaT and None are not Timestamps: an unknown date.
+    if not isinstance(date, pd.Timestamp):
+        return low is None and high is None
+    stamp = date
+    if low is not None and stamp < low:
+        return False
+    if high is not None:
+        bound, inclusive = high
+        return bool(stamp <= bound) if inclusive else bool(stamp < bound)
+    return True
+
+
+def _periods_within(
+    codes: list[str],
+    bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
+    last: int | None,
+) -> list[str]:
+    """Select the time codes within the bounds, then the latest ``last``.
+
+    Args:
+        codes: Time codes, oldest first.
+        bounds: As :func:`_bounds` returns.
+        last: How many of the latest periods to keep, or ``None`` for all.
+
+    Returns:
+        The selected codes, oldest first.
+
+    Raises:
+        ValueError: If ``last`` is not a positive whole number.
+    """
+    chosen = [c for c in codes if _within(period_date(c), bounds)]
+    if last is None:
+        return chosen
+    if isinstance(last, bool) or not isinstance(last, int) or last < 1:
+        msg = f"last must be a positive whole number of periods, got {last!r}."
+        raise ValueError(msg)
+    return chosen[-last:]
+
+
+def _filter_dates(
+    frame: pd.DataFrame,
+    bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
+) -> pd.DataFrame:
+    """Keep the rows of a tidy frame between the bounds.
+
+    Args:
+        frame: A tidy frame.
+        bounds: As :func:`_bounds` returns.
+
+    Returns:
+        The rows within the bounds (the frame itself when there are none).
+    """
+    if frame.empty or bounds == (None, None):
+        return frame
+    mask = frame["date"].map(lambda d: _within(d, bounds)).astype(bool)
+    return frame[mask.to_numpy()].reset_index(drop=True)
+
+
+def _series_columns(info: TableInfo) -> list[str]:
+    """Return the code columns that identify a series (all but time).
+
+    Args:
+        info: The table's metadata.
+
+    Returns:
+        ``table``, ``statistic`` (if any) and each classification's column.
+    """
+    cols = ["table"]
+    if info.statistic is not None:
+        cols.append("statistic")
+    cols += [d.column for d in info.classifications]
+    return cols
+
+
+def _key_columns(info: TableInfo) -> list[str]:
+    """Return the columns that identify a row: the series and its period.
+
+    Args:
+        info: The table's metadata.
+
+    Returns:
+        :func:`_series_columns` plus ``period``.
+    """
+    return [*_series_columns(info), "period"]
+
+
+def _series_key(frame: pd.DataFrame, columns: list[str]) -> pd.Series:
+    """Join a frame's series columns into one text key per row.
+
+    Args:
+        frame: A tidy frame.
+        columns: The series columns.
+
+    Returns:
+        The keys (codes joined by a unit separator).
+    """
+    text = frame[columns].astype("string").fillna("")
+    return text.agg("\x1f".join, axis=1)
+
+
+def _stored_table(stored: pd.DataFrame, table: str | None) -> str:
+    """Pick the table an incremental update is about.
+
+    Args:
+        stored: The stored rows.
+        table: The table the caller named, if any.
+
+    Returns:
+        The table code.
+
+    Raises:
+        ValueError: If there is no table, or the stored rows mix tables or
+            hold another table than the one named.
+    """
+    found = (
+        sorted({str(t) for t in stored["table"].dropna()}) if not stored.empty else []
+    )
+    if len(found) > 1:
+        msg = f"The stored data holds several tables ({', '.join(found)}); keep one per file."
+        raise ValueError(msg)
+    if table is not None:
+        code = _table_code(table)
+        if found and found[0] != code:
+            msg = f"The stored data is table {found[0]}, not {code}."
+            raise ValueError(msg)
+        return code
+    if not found:
+        msg = "Name the table when there is no existing data to update."
+        raise ValueError(msg)
+    return found[0]
+
+
+def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str]]:
+    """Rebuild the filters of a stored slice from the codes it holds.
+
+    A slice fetched with filters is the cross product of the chosen codes, so
+    the stored codes of each dimension give it back.
+
+    Args:
+        info: The table's metadata.
+        stored: The stored rows.
+
+    Returns:
+        Dimension id to stored codes (empty when nothing is stored).
+    """
+    if stored.empty:
+        return {}
+    filters: dict[str, list[str]] = {}
+    for column in _series_columns(info)[1:]:
+        dim = info.dimension(column)
+        filters[dim.id] = sorted({str(c) for c in stored[column].dropna()})
+    return filters
+
+
+def _unchanged_since(info: TableInfo, path: Path) -> bool:
+    """Tell whether a table was last released before a file was written.
+
+    Args:
+        info: The table's metadata.
+        path: The file.
+
+    Returns:
+        ``True`` when the table's ``updated`` time is before the file's
+        modification time.
+    """
+    if info.updated is None:
+        return False
+    updated = info.updated
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=dt.UTC)
+    written = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
+    return updated < written
+
+
+def _check_columns(stored: pd.DataFrame, info: TableInfo) -> None:
+    """Check that stored rows have this table's tidy columns.
+
+    Args:
+        stored: The stored rows.
+        info: The table's metadata.
+
+    Raises:
+        ValueError: If a tidy column is missing.
+    """
+    if stored.empty:
+        return
+    missing = {"date", *dims_of(info), "value"} - set(stored.columns)
+    if missing:
+        msg = (
+            f"existing data is missing column(s) of table {info.code}: "
+            f"{sorted(missing)}"
+        )
+        raise ValueError(msg)
+
+
+def _load_existing(existing: pd.DataFrame | str | Path | None) -> pd.DataFrame:
+    """Read the ``existing`` argument into a frame of stored rows.
+
+    Args:
+        existing: A tidy DataFrame, a CSV path, or ``None``.
+
+    Returns:
+        The stored rows (text codes, numeric values); an empty frame with a
+        ``table`` column for ``None`` and for a missing or empty file.
+
+    Raises:
+        ValueError: If a non-empty input has no ``table`` column.
+    """
+    like = empty_tidy(["table", "period"])
+    if existing is None:
+        return like
+    frame = read_existing(existing, like, value_cols=["value"])
+    if frame.empty:
+        return like
+    if "table" not in frame.columns:
+        msg = "existing data has no 'table' column: was it written by cso-client?"
+        raise ValueError(msg)
+    return frame
+
+
+def to_wide(
+    frame: pd.DataFrame, info: TableInfo, *, labels: bool = True
+) -> pd.DataFrame:
+    """Pivot a tidy frame to ``date``, ``period`` and one column per series.
+
+    A series is one combination of the statistic and the classifications;
+    only the dimensions that vary in ``frame`` name it. With ``labels`` the
+    names are the categories' labels joined by ``" | "``, or their codes
+    joined by ``"."`` when labels would repeat.
+
+    Args:
+        frame: A tidy frame of one table.
+        info: The table's metadata.
+        labels: Name the columns by labels (``True``) or codes.
+
+    Returns:
+        The wide frame, sorted by date and period.
+    """
+    if frame.empty:
+        return pd.DataFrame(
+            {
+                "date": pd.Series(dtype="datetime64[ns]"),
+                "period": pd.Series(dtype="string"),
+            }
+        )
+    codes = [
+        c
+        for c in _series_columns(info)[1:]
+        if not (frame[c] == frame[c].iloc[0]).fillna(value=False).all()
+    ]
+    if not codes:
+        codes = _series_columns(info)[1:2] or ["table"]
+    code_names = frame[codes].astype("string").fillna("").agg(".".join, axis=1)
+    names = code_names
+    if labels:
+        label_cols = [f"{c}_label" if f"{c}_label" in frame else c for c in codes]
+        label_names = (
+            frame[label_cols].astype("string").fillna("").agg(" | ".join, axis=1)
+        )
+        pairs = pd.DataFrame(
+            {"code": code_names, "label": label_names}
+        ).drop_duplicates()
+        if not pairs["label"].duplicated().any():
+            names = label_names
+    work = frame.assign(_series=names.to_numpy())
+    order = list(dict.fromkeys(work["_series"]))
+    wide = work.pivot_table(
+        index="period", columns="_series", values="value", aggfunc="first", dropna=False
+    )
+    wide = wide.reindex(columns=order)
+    wide.columns = [str(c) for c in wide.columns]
+    wide = wide.reset_index()
+    dates = work.drop_duplicates("period").set_index("period")["date"]
+    wide.insert(0, "date", wide["period"].map(dates).astype("datetime64[ns]"))
+    wide["period"] = wide["period"].astype("string")
+    return wide.sort_values(["date", "period"], kind="stable").reset_index(drop=True)
