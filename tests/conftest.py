@@ -22,7 +22,7 @@ import responses
 import wrapkit.http
 
 from cso import CSOClient
-from cso.__main__ import _CLI_HANDLER_FLAG
+from cso.cli import _CLI_HANDLER_FLAG
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

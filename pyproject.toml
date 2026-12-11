@@ -37,7 +37,7 @@ Issues = "https://github.com/hmorao95/cso-client/issues"
 [project.scripts]
 # cli(), not main(): main returns the command's value, which sys.exit in the
 # console-script wrapper would echo to stderr and turn into exit status 1.
-cso = "cso.__main__:cli"
+cso = "cso.cli:cli"
 
 [project.optional-dependencies]
 # as_polars=True output; pyarrow (for the conversion) is already a runtime dependency.
@@ -212,7 +212,7 @@ ignore = [
 "src/cso/jsonstat.py" = [
     "any-type", # JSON-stat datasets are decoded, untyped JSON
 ]
-"src/cso/__main__.py" = [
+"src/cso/cli.py" = [
     "any-type", # main() returns whatever the Fire-dispatched subcommand returns
 ]
 "examples/*" = [

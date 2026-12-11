@@ -30,7 +30,6 @@ from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
 
-from cso._version import __version__
 from cso.exceptions import (
     BlockedError,
     CSOHTTPError,
@@ -114,7 +113,7 @@ _THROTTLED = 429
 _SHOWN_CODES = 8
 
 # The package logger. As a library it only emits records; its NullHandler keeps
-# them silent until an application (or the CLI, see ``cso.__main__``) attaches
+# them silent until an application (or the CLI, see ``cso.cli``) attaches
 # a handler, e.g. ``logging.getLogger("cso").setLevel("DEBUG")``. The service
 # is public and keyless, so there is nothing to redact.
 _log = package_logger("cso")
@@ -173,6 +172,8 @@ class CSOClient:
             RateLimitError: If ``requests_per_second`` is faster than
                 :data:`RATE_LIMIT` (``wrapkit.http.RateLimitError``).
         """  # ruff: ignore[extraneous-docstring-exception] - RateLimitError propagates from wrapkit Throttle
+        from cso import __version__
+
         language = str(lang).strip().lower()
         if language not in LANGUAGES:
             msg = f"lang must be one of {', '.join(LANGUAGES)}, got {lang!r}."

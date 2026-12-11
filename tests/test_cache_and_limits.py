@@ -10,7 +10,7 @@ from wrapkit.cache import DEFAULT_CACHE_DIR
 from wrapkit.http import RateLimitError
 
 from cso import CSOClient
-from cso.__main__ import main
+from cso.cli import main
 from cso.client import CUBE_RATE_LIMIT, DEFAULT_CACHE_TTL, RATE_LIMIT
 from tests.conftest import BASE, DATASET, METADATA, SEARCH, add_rpc
 

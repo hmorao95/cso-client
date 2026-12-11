@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 import responses
 
-from cso.__main__ import _filters, _utf8_pipes, _whole, cli, main
+from cso.cli import _filters, _utf8_pipes, _whole, cli, main
 from tests.conftest import (
     COLLECTION,
     DATASET,
@@ -252,3 +252,10 @@ def test_pipes_are_utf8(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "__stderr__", None)
     _utf8_pipes()
     assert console.encoding == "cp1252"
+
+
+def test_module_entry_point_runs_cli():
+    """``python -m cso`` runs the same ``cli`` as the console script."""
+    import cso.__main__ as module_main
+
+    assert module_main.cli is cli
