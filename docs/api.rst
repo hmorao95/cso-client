@@ -67,6 +67,6 @@ Exceptions
 Command line
 ------------
 
-.. autofunction:: cso.__main__.main
+.. autofunction:: cso.cli.main
 
-.. autofunction:: cso.__main__.cli
+.. autofunction:: cso.cli.cli

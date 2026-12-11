@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Code moved to the standard wrapper layout (`cli.py`, `client.py`,
+  `exceptions.py`, `models.py`, `jsonstat.py`, `periods.py`): the Fire CLI
+  (`CSOCLI`, `main`, `cli`) moved from `__main__.py` to `cli.py`, and
+  `__version__` from `_version.py` (removed) to `__init__.py`; the console
+  script now targets `cso.cli:cli`. Public imports from `cso` are unchanged.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
