@@ -9,11 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every pre-commit hook is pinned to a commit SHA, and new hooks check
+  `pyproject.toml` (validate-pyproject), keep `uv.lock` in step (uv-lock) and
+  check the workflows (zizmor, actionlint, check-github-workflows). Git
+  normalises line endings to LF (`.gitattributes`); an `.editorconfig` and a
+  pull request template were added. `CLAUDE.md` now only points to
+  `AGENTS.md`, which gained guidance on writing for readers and on code review.
 - Code moved to the standard wrapper layout (`cli.py`, `client.py`,
   `exceptions.py`, `models.py`, `jsonstat.py`, `periods.py`): the Fire CLI
   (`CSOCLI`, `main`, `cli`) moved from `__main__.py` to `cli.py`, and
   `__version__` from `_version.py` (removed) to `__init__.py`; the console
   script now targets `cso.cli:cli`. Public imports from `cso` are unchanged.
+
+### Security
+
+- The workflows check out the repository without keeping the GitHub token in
+  the Git configuration (`persist-credentials: false`), and Dependabot waits
+  seven days after a release before proposing it.
 
 ## [0.1.0] - 2026-12-11
 
