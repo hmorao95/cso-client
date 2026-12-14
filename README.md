@@ -290,8 +290,8 @@ A Sphinx site (installation, usage guide, API reference, glossary and
 changelog) lives in `docs/`. Build it with
 `uv run --group docs sphinx-build docs docs/_build/html`, then open
 `docs/_build/html/index.html`. CI builds it on every push and pull request,
-with warnings as errors, and keeps the HTML as a `docs-html` artifact; it is
-not deployed.
+with warnings as errors and publishes it to
+<https://hmorao95.github.io/cso-client/> from `main`.
 
 ## Development
 
