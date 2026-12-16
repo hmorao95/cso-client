@@ -9,7 +9,7 @@ import responses
 from wrapkit.cache import DEFAULT_CACHE_DIR
 from wrapkit.http import RateLimitError
 
-from cso import CSOClient
+from cso import CSOClient, CSORPCError
 from cso.cli import main
 from cso.client import CUBE_RATE_LIMIT, DEFAULT_CACHE_TTL, RATE_LIMIT
 from tests.conftest import BASE, DATASET, METADATA, SEARCH, add_rpc
@@ -58,6 +58,19 @@ def test_not_found_is_not_cached(tmp_path):
         with pytest.raises(Exception, match="NOPE99"):
             client.metadata("NOPE99")
     assert len(responses.calls) == 2
+    assert not list(tmp_path.glob("*.json"))
+
+
+@responses.activate
+def test_failed_answers_are_not_cached(tmp_path):
+    """An RPC error or a body that is not JSON is not stored."""
+    add_rpc(SEARCH, "error_method")
+    responses.get(BASE, status=200, body="oops", content_type="application/json")
+    client = CSOClient(cache_dir=tmp_path)
+    with pytest.raises(CSORPCError):
+        client.search("cpi")
+    with pytest.raises(ValueError, match="not JSON"):
+        client.search("cpi")
     assert not list(tmp_path.glob("*.json"))
 
 

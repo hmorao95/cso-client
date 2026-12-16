@@ -21,17 +21,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import pandas as pd
-import requests
-from wrapkit.cache import DiskCache, resolve_cache_dir
+from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as _to_polars
 from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
-from wrapkit.http import RateLimit, RetryPolicy, Throttle, get_with_retries, user_agent
+from wrapkit.http import RateLimit, RetryPolicy, Throttle
 from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
 
 from cso.exceptions import (
     BlockedError,
+    CSOError,
     CSOHTTPError,
     CSORPCError,
     CSOThrottledError,
@@ -43,9 +43,9 @@ from cso.periods import period_date
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from typing import Self
 
     import polars as pl
+    import requests
     from wrapkit.cache import CacheDir
 
     from cso.models import Dimension
@@ -119,7 +119,7 @@ _SHOWN_CODES = 8
 _log = package_logger("cso")
 
 
-class CSOClient:
+class CSOClient(BaseClient):
     """A thin, typed wrapper over the CSO's PxStat API.
 
     Example:
@@ -134,6 +134,19 @@ class CSOClient:
         with CSOClient() as client:
             hits = client.search("consumer price index")
     """
+
+    distribution = "cso-client"
+    project_url = "https://github.com/hmorao95/cso-client"
+    default_base_url = DEFAULT_BASE_URL
+    default_timeout = DEFAULT_TIMEOUT
+    rate_limit = RATE_LIMIT
+    throttle_key = "ws.cso.ie"
+    retry_policy = RETRY_POLICY
+    logger = _log
+    error_class = CSOError
+    default_cache_ttl = DEFAULT_CACHE_TTL
+    # The client's User-Agent is sent even through a caller's session.
+    force_user_agent = True
 
     def __init__(  # ruff: ignore[too-many-parameters] - keyword-only configuration
         self,
@@ -172,30 +185,26 @@ class CSOClient:
             RateLimitError: If ``requests_per_second`` is faster than
                 :data:`RATE_LIMIT` (``wrapkit.http.RateLimitError``).
         """  # ruff: ignore[extraneous-docstring-exception] - RateLimitError propagates from wrapkit Throttle
-        from cso import __version__
-
         language = str(lang).strip().lower()
         if language not in LANGUAGES:
             msg = f"lang must be one of {', '.join(LANGUAGES)}, got {lang!r}."
             raise ValueError(msg)
         self.lang = language
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        # Reuse the caller's session when given; otherwise create one we own
-        # and are responsible for closing.
-        self._session = session or requests.Session()
-        self._owns_session = session is None
-        self._headers = {
-            "User-Agent": user_agent(
-                "cso-client", __version__, "https://github.com/hmorao95/cso-client"
-            )
-        }
-        # Two throttles, each shared by every client in the process: the
-        # strict one gates the calls PxStat throttles, the other the rest.
-        # Retries wait their turn; cache hits do not.
-        self._throttle = Throttle(
-            requests_per_second, _log, limit=RATE_LIMIT, key="ws.cso.ie"
+        # BaseClient builds the session (closed by ``close`` only when it made
+        # it), the User-Agent, the cache and ``_throttle``, the throttle of the
+        # calls PxStat does not throttle (RATE_LIMIT, key ``ws.cso.ie``).
+        super().__init__(
+            base_url=base_url.rstrip("/"),
+            timeout=timeout,
+            session=session,
+            requests_per_second=requests_per_second,
+            cache_dir=cache_dir,
+            cache_ttl=cache_ttl,
         )
+        # Two throttles, each shared by every client in the process: this
+        # strict one gates the calls PxStat throttles (``call`` hands it to
+        # ``_send``), ``_throttle`` the rest. Retries wait their turn; cache
+        # hits do not.
         slower = bool(requests_per_second) and (
             1.0 / float(requests_per_second or 1.0) > CUBE_RATE_LIMIT.interval
         )
@@ -205,22 +214,66 @@ class CSOClient:
             limit=CUBE_RATE_LIMIT,
             key="ws.cso.ie/cube",
         )
-        self._cache = DiskCache(
-            resolve_cache_dir(cache_dir, "cso"), cache_ttl, logger=_log
+
+    def _repr_fields(self) -> dict[str, object]:
+        """Show the language next to the timeout in ``repr``.
+
+        Returns:
+            The fields, such as ``{"timeout": 120.0, "lang": "en"}``.
+        """
+        return {**super()._repr_fields(), "lang": self.lang}
+
+    def _announce(
+        self,
+        method: str,
+        label: str,
+        pairs: list[tuple[str, Any]],
+        body: object = None,
+    ) -> None:
+        """Log a call at DEBUG as ``GET <JSON-RPC method> <its params>``.
+
+        Args:
+            method: The HTTP method.
+            label: The full JSON-RPC method (``call`` passes it as
+                ``log_label``).
+            pairs: The query parameters: the JSON-RPC body in ``data``.
+            body: Unused: a GET has no body.
+        """
+        del body
+        params = json.loads(dict(pairs)["data"])["params"]
+        self.logger.debug(
+            "%s %s %s", method, label, json.dumps(params, ensure_ascii=False)
         )
 
-    def __enter__(self) -> Self:
-        """Return ``self`` for use in a ``with`` block."""
-        return self
+    def _cacheable(self, resp: requests.Response) -> bool:  # ruff: ignore[unused-self] - a BaseClient hook
+        """Cache only answers that found something: a non-null ``result``.
 
-    def __exit__(self, *_exc: object) -> None:
-        """Close the session on context-manager exit."""
-        self.close()
+        Args:
+            resp: An answer that passed ``_check``.
 
-    def close(self) -> None:
-        """Close the underlying HTTP session if this client created it."""
-        if self._owns_session:
-            self._session.close()
+        Returns:
+            Whether :func:`_result_of` would return a result that is not
+            ``None`` (an unknown table answers ``null``).
+        """
+        try:
+            payload = resp.json()
+        except ValueError:
+            return False
+        return (
+            isinstance(payload, dict)
+            and not payload.get("error")
+            and payload.get("result") is not None
+        )
+
+    def _check(self, resp: requests.Response, label: str) -> None:
+        """Raise the package's error for a web page or a failure status.
+
+        Args:
+            resp: The final answer (after retries).
+            label: The short method name.
+        """
+        del label  # messages name the endpoint, as before
+        _check_status(resp, self.base_url)
 
     # -- low-level ---------------------------------------------------------
 
@@ -244,30 +297,20 @@ class CSOClient:
             BlockedError: If the service answers with a web page.
             CSORPCError: If the answer holds a JSON-RPC ``error``.
             ValueError: If a success response is not JSON-RPC.
-        """  # ruff: ignore[extraneous-docstring-exception] - raised by _result_of
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _check and _result_of
         body = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
         query = [("data", json.dumps(body, ensure_ascii=False, separators=(",", ":")))]
-        hit, cached = self._cache.get(method, query)
-        if hit:
-            return cached
-        _log.debug("GET %s %s", method, json.dumps(params, ensure_ascii=False))
-        response = get_with_retries(
-            self._session,
+        # Only answers that found something are cached (see ``_cacheable``).
+        response = self._send(
+            "GET",
             self.base_url,
-            policy=RETRY_POLICY,
-            throttle=self._cube_throttle if method in _CUBE_METHODS else self._throttle,
-            logger=_log,
-            label=method.rsplit(".", 1)[-1],
             params=query,
-            headers=self._headers,
-            timeout=self.timeout,
+            label=method.rsplit(".", 1)[-1],
+            log_label=method,
+            cache=True,
+            throttle=self._cube_throttle if method in _CUBE_METHODS else None,
         )
-        response.encoding = "utf-8"
-        result = _result_of(response, method, self.base_url)
-        # Only answers that found something are stored.
-        if result is not None:
-            self._cache.put(method, query, result)
-        return result
+        return _result_of(response, method)
 
     # -- discovery ---------------------------------------------------------
 
@@ -864,24 +907,18 @@ _DIMENSION_COLUMNS = [
 ]
 
 
-def _result_of(response: requests.Response, method: str, url: str) -> Any:
-    """Check an answer and return its JSON-RPC ``result``.
+def _check_status(response: requests.Response, url: str) -> None:
+    """Raise the package's error for a web page or a failure status.
 
     Args:
         response: The final answer (after retries).
-        method: The JSON-RPC method called.
         url: The endpoint, for messages (the query holds the request body).
-
-    Returns:
-        The ``result`` member.
 
     Raises:
         CSOThrottledError: On HTTP 429.
         BlockedError: If the body is a web page (a bot challenge, a firewall
             block or a maintenance page), whatever the status.
         CSOHTTPError: On any other failure status.
-        CSORPCError: If the answer holds an ``error`` member.
-        ValueError: If a success body is not a JSON-RPC answer.
     """
     text = response.text or ""
     if text.lstrip()[:1] == "<" or "html" in response.headers.get("Content-Type", ""):
@@ -896,6 +933,22 @@ def _result_of(response: requests.Response, method: str, url: str) -> Any:
         raise CSOThrottledError(response.status_code, url, detail or "throttled")
     if not response.ok:
         raise CSOHTTPError(response.status_code, url, detail)
+
+
+def _result_of(response: requests.Response, method: str) -> Any:
+    """Return the JSON-RPC ``result`` of an answer that passed ``_check``.
+
+    Args:
+        response: The final answer (after retries).
+        method: The JSON-RPC method called.
+
+    Returns:
+        The ``result`` member.
+
+    Raises:
+        CSORPCError: If the answer holds an ``error`` member.
+        ValueError: If a success body is not a JSON-RPC answer.
+    """
     try:
         payload = response.json()
     except ValueError as exc:
