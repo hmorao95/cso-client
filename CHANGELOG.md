@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `CSOClient` is built on wrapkit's `BaseClient`, and the package requires
+  wrapkit 0.7 (`wrapkit>=0.7,<0.8`). The base class now provides the session
+  handling (`close`, `with`), the User-Agent, the timeout, the retries, the
+  on-disk cache and the throttle of the search and collection calls.
+  Requests, results, errors and log lines are unchanged, except that:
+  - `repr(client)` shows the timeout and language
+    (`CSOClient(timeout=120.0, lang='en')`);
+  - the User-Agent carries the installed distribution's version;
+  - a transport error (`requests.ConnectionError`, ...) is raised without
+    the original exception chained to it;
+  - cache files hold the whole answer and are named after the URL and query,
+    so answers cached by an earlier version are fetched again once. A cache
+    hit is logged with its request line at DEBUG, as a request is.
 - Require wrapkit 0.6 (`wrapkit>=0.6,<0.7`), whose `write_frame`
   refuses Excel output to a `.xls` name instead of writing an `.xlsx`
   workbook under it.

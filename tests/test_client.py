@@ -56,6 +56,23 @@ def test_session_is_reused_and_left_open():
     assert session.adapters  # still usable
 
 
+def test_repr_shows_the_timeout_and_language():
+    """The client describes itself by its class, timeout and language."""
+    assert repr(CSOClient(timeout=30, lang="ga")) == "CSOClient(timeout=30, lang='ga')"
+
+
+@responses.activate
+def test_own_user_agent_through_a_callers_session():
+    """The client's User-Agent is sent even when the caller's session has one."""
+    import requests
+
+    add_rpc(SEARCH, "search_cpi")
+    session = requests.Session()
+    session.headers["User-Agent"] = "my-app/1.0"
+    CSOClient(session=session).search("cpi")
+    assert "cso-client/" in responses.calls[0].request.headers["User-Agent"]
+
+
 # --------------------------------------------------------------------------- #
 # Search and collection
 # --------------------------------------------------------------------------- #
@@ -474,6 +491,18 @@ def test_throttled(client, sleeps):
     assert info.value.status_code == 429
     assert len(responses.calls) == 4
     assert any(s >= 16 for s in sleeps)
+
+
+@responses.activate
+def test_connection_error_keeps_its_type(client, sleeps):
+    """A dropped connection is retried, then raised as the requests error."""
+    import requests
+
+    for _ in range(4):
+        responses.get(BASE, body=requests.ConnectionError("connection refused"))
+    with pytest.raises(requests.ConnectionError, match="connection refused"):
+        client.search("cpi")
+    assert sleeps == [20.0, 40.0, 80.0]
 
 
 @responses.activate

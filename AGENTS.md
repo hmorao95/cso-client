@@ -19,7 +19,10 @@ Layout:
 
 - `src/cso/`: the package.
   - `client.py`: `CSOClient`, the whole HTTP and data layer (the JSON-RPC
-    choke point `call`, filters, bounds, wide pivot, incremental helpers).
+    choke point `call`, filters, bounds, wide pivot, incremental helpers),
+    built on wrapkit's `BaseClient`, which owns the session (`close`,
+    `with`), the User-Agent, the base URL, the timeout, the retries, the
+    disk cache and the throttle of the non-data calls.
   - `jsonstat.py`: JSON-stat 2.0 dataset to the tidy frame (`to_tidy`,
     `dims_of`, `values_of`).
   - `models.py`: frozen dataclasses `TableInfo`, `Dimension`, `SearchResult`,
@@ -31,9 +34,8 @@ Layout:
     (`cso.cli:cli`), which returns `None` so a successful command exits 0 and
     switches redirected stdout/stderr to UTF-8).
   - `__main__.py`: only runs `cli()`, for `python -m cso`.
-  - `__init__.py`: re-exports the public API and defines `__version__` (the
-    client imports it when a client is built, for the User-Agent); `py.typed`
-    marks the package typed.
+  - `__init__.py`: re-exports the public API and defines `__version__`;
+    `py.typed` marks the package typed.
 - `tests/`: network-mocked pytest suite; `tests/fixtures/` holds trimmed real
   answers recorded on 2026-12-11 (see its `NOTICE.md`). `test_live.py` is the
   one optional live smoke test (marker `live`, deselected by default).
@@ -41,7 +43,8 @@ Layout:
 - `examples/`: runnable examples (they call the live service).
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
-from PyPI (`wrapkit>=0.6,<0.7` in `pyproject.toml`): the package logger and
+from PyPI (`wrapkit>=0.7,<0.8` in `pyproject.toml`): the client base class
+(`wrapkit.client.BaseClient`), the package logger and
 CLI logging, the CLI runner (`wrapkit.cli.run`) with `as_text`,
 `literal_keeping_codes` and `set_parse_fns`, the disk cache, retries, the
 throttle and the User-Agent, the tidy shape's column order/dtypes/sort,
@@ -157,8 +160,8 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
 - Endpoint `https://ws.cso.ie/public/api.jsonrpc`. A GET with the JSON-RPC
   object URL-encoded in `?data=` is answered as a POST of the same body is
   (verified: 200, `application/json`, the same values for the same slice). The client uses GET, so
-  wrapkit's `get_with_retries`, the throttle and the disk cache apply as for
-  any REST API.
+  `BaseClient._send` (wrapkit's retries and throttle) and the disk cache
+  apply as for any REST API.
 - Chosen over the RESTful URLs (`https://ws.cso.ie/public/api.restful/
   PxStat.Data.Cube_API.ReadDataset/{table}/{format}/{version}/{lang}`)
   because only JSON-RPC (a) filters a table on the server, by dimension and
@@ -243,13 +246,21 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   `EM`). Package errors derive from `CSOError`; bad arguments (unknown
   dimension or category, bounds) are `ValueError`; a malformed success answer
   is a `ValueError`.
-- **HTTP**: every request goes through `CSOClient.call`: cache lookup,
-  wrapkit's `get_with_retries` with the right shared `Throttle`, UTF-8, error
-  mapping (`_result_of`), then cache store (non-null results only). The
-  User-Agent is wrapkit's `user_agent("cso-client", ...)`.
+- **HTTP**: every request goes through `CSOClient.call`, which hands it to
+  `BaseClient._send` with `cache=True`: cache lookup, retries, UTF-8, and
+  the throttle (`_cube_throttle` for `ReadDataset`/`ReadMetadata`, passed
+  as `throttle=`; `BaseClient`'s `_throttle` for the rest). The hooks keep
+  the package's behaviour: `_check` maps a web page or failure status to
+  the package's errors, `_cacheable` stores only answers with a non-null
+  `result`, and `_announce` logs `GET <JSON-RPC method> <params>` at DEBUG.
+  `_result_of` then raises JSON-RPC errors and returns the `result`. The
+  User-Agent is `BaseClient`'s (`distribution = "cso-client"` and its
+  installed version), sent even through a caller's session
+  (`force_user_agent`).
 - **Cache**: off by default (`cache_dir=None`, the owner's choice). A caller
   opts in with a folder or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/cso`);
-  six-hour TTL, results stored unaltered. Keep the default off.
+  six-hour TTL, answers stored unaltered (`BaseClient`'s cache, keyed by URL
+  and query). Keep the default off.
 - **Tidy columns**: `date`, `table`, `statistic`, `statistic_label`, a code
   and `_label` column per classification (snake-cased dimension label, or id
   on a clash), `period`, `value`, `unit`. Incremental keys are the code
@@ -303,8 +314,12 @@ them. Write for those readers.
   it, replace the `contact` block, store it compactly and list it in
   `tests/fixtures/NOTICE.md`.
 - CLI tests drive `cso.cli.main([...])` with an argv list.
-- The autouse fixtures patch wrapkit's sleeps, reset the shared throttles and
-  point the home directory (and so the default cache) at a temporary folder.
+- `tests/conftest.py` loads `wrapkit.testing` (`pytest_plugins`); its autouse
+  fixtures turn on `wrapkit_sleeps` (sleeps recorded, not slept; the
+  `sleeps` fixture returns them), `wrapkit_fresh_throttles` and
+  `isolated_home` (the default cache lands in a temporary folder), and reset
+  the CLI's log handlers after each test. Never patch `wrapkit.http`
+  internals.
 - Add tests for every new behavior; keep coverage healthy.
 
 ## Dependencies

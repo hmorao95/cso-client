@@ -8,18 +8,15 @@ throttle, so it takes about 20 seconds.
 from __future__ import annotations
 
 import pytest
-import wrapkit.http
 
 from cso import CSOClient
 
 
 @pytest.mark.live
-def test_live_cpi_slice(monkeypatch):
+def test_live_cpi_slice():
     """Search, metadata and a 12-month slice of the CPI come back sensibly."""
-    import time
-
-    # Undo the autouse fixture: the throttle must really sleep here.
-    monkeypatch.setattr(wrapkit.http, "time", time)
+    # wrapkit's sleep fixture leaves tests marked ``live`` alone: the throttle
+    # really sleeps here.
     with CSOClient() as client:
         assert any(
             hit.code.startswith("CPM") for hit in client.search("consumer price index")

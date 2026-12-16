@@ -16,8 +16,7 @@ from cso.exceptions import (
 from cso.models import Dimension, RecentTable, SearchResult, TableInfo
 from cso.periods import period_date
 
-# Keep in sync with [project.version] in pyproject.toml and CITATION.cff. The
-# client reads it (when a client is built) for its User-Agent.
+# Keep in sync with [project.version] in pyproject.toml and CITATION.cff.
 __version__ = "0.1.0"
 
 # __all__ defines the supported API and what `from cso import *` exposes.
