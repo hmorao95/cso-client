@@ -8,6 +8,7 @@ Client
    :members:
    :undoc-members:
    :show-inheritance:
+   :exclude-members: rate_limits
 
 .. autofunction:: cso.client.resolve_filters
 

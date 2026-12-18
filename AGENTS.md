@@ -22,7 +22,8 @@ Layout:
     choke point `call`, filters, bounds, wide pivot, incremental helpers),
     built on wrapkit's `BaseClient`, which owns the session (`close`,
     `with`), the User-Agent, the base URL, the timeout, the retries, the
-    disk cache and the throttle of the non-data calls.
+    disk cache and both throttles (the data calls' declared in
+    `rate_limits`).
   - `jsonstat.py`: JSON-stat 2.0 dataset to the tidy frame (`to_tidy`,
     `dims_of`, `values_of`).
   - `models.py`: frozen dataclasses `TableInfo`, `Dimension`, `SearchResult`,
@@ -43,7 +44,7 @@ Layout:
 - `examples/`: runnable examples (they call the live service).
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
-from PyPI (`wrapkit>=0.8,<0.9` in `pyproject.toml`): the client base class
+from PyPI (`wrapkit>=0.9,<0.10` in `pyproject.toml`): the client base class
 (`wrapkit.client.BaseClient`), the package logger and
 CLI logging, the CLI runner (`wrapkit.cli.run`) with `as_text`,
 `literal_keeping_codes` and `set_parse_fns`, the disk cache, retries, the
@@ -248,8 +249,10 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   is a `ValueError`.
 - **HTTP**: every request goes through `CSOClient.call`, which hands it to
   `BaseClient._send` with `cache=True`: cache lookup, retries, UTF-8, and
-  the throttle (`_cube_throttle` for `ReadDataset`/`ReadMetadata`, passed
-  as `throttle=`; `BaseClient`'s `_throttle` for the rest). The hooks keep
+  the throttle (for `ReadDataset`/`ReadMetadata`, the `"cube"` entry of
+  `rate_limits`, an `EndpointLimit` with `match=False` chosen by name with
+  `throttle="cube"`, key `ws.cso.ie/cube` derived from `throttle_key`;
+  `BaseClient`'s `_throttle` for the rest). The hooks keep
   the package's behaviour: `_check` maps a web page or failure status to
   the package's errors, `_cacheable` stores only answers with a non-null
   `result`, and `_announce` logs `GET <JSON-RPC method> <params>` at DEBUG.

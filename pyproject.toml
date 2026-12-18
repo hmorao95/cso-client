@@ -24,7 +24,7 @@ dependencies = [
     "pyarrow>=15.0",
     # Shared plumbing of these wrappers (CLI, cache, frames, writers and HTTP
     # helpers).
-    "wrapkit>=0.8,<0.9",
+    "wrapkit>=0.9,<0.10",
 ]
 
 [project.urls]
