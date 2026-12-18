@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The data and metadata calls' budget is declared as a named entry of
+  wrapkit 0.9's `rate_limits` table (`"cube"`, chosen with
+  `_send(throttle="cube")`) instead of a throttle built in the constructor.
+  Its limit, its throttle key (`ws.cso.ie/cube`, shared by every client in
+  the process) and the caller's `requests_per_second` applying to it only
+  when slower are unchanged; the throttle is now built on the first data or
+  metadata call.
+- Require wrapkit 0.9 (`wrapkit>=0.9,<0.10`).
 - Require wrapkit 0.8 (`wrapkit>=0.8,<0.9`).
 - `CSOClient` is built on wrapkit's `BaseClient`, and the package requires
   wrapkit 0.7 (`wrapkit>=0.7,<0.8`). The base class now provides the session

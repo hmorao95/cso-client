@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import responses
 from wrapkit.cache import DEFAULT_CACHE_DIR
-from wrapkit.http import RateLimitError
+from wrapkit.http import RateLimitError, Throttle
 
 from cso import CSOClient, CSORPCError
 from cso.cli import main
@@ -106,16 +106,43 @@ def test_default_rate_is_the_limit(rate):
     """``None`` and ``0`` mean the limits' rates."""
     client = CSOClient(requests_per_second=rate)
     assert client._throttle.interval == pytest.approx(1.0)
-    assert client._cube_throttle.interval == pytest.approx(20.0)
+    assert client._endpoint_throttle("cube").interval == pytest.approx(20.0)
 
 
 def test_slower_rate_is_allowed():
     """A rate slower than one per 20 s slows the data calls too."""
     client = CSOClient(requests_per_second=0.5)
     assert client._throttle.interval == pytest.approx(2.0)
-    assert client._cube_throttle.interval == pytest.approx(20.0)
+    assert client._endpoint_throttle("cube").interval == pytest.approx(20.0)
     slow = CSOClient(requests_per_second=0.02)
-    assert slow._cube_throttle.interval == pytest.approx(50.0)
+    assert slow._endpoint_throttle("cube").interval == pytest.approx(50.0)
+    assert slow._throttle.interval == pytest.approx(50.0)
+
+
+def test_cube_budget_keeps_its_key():
+    """Data calls share ``ws.cso.ie/cube``, apart from ``ws.cso.ie``."""
+    client = CSOClient()
+    cube = client._endpoint_throttle("cube")
+    assert cube is client._endpoint_throttle("cube")  # built once
+    assert cube._state is Throttle(key="ws.cso.ie/cube")._state
+    assert client._throttle._state is Throttle(key="ws.cso.ie")._state
+    assert cube.limit is CUBE_RATE_LIMIT
+    assert cube.within is None  # data calls do not count against the rest
+    # Chosen by name only: no URL picks it, the endpoint's included.
+    assert client._throttle_for(client.base_url) is client._throttle
+    # Another client, even on another base URL, shares the budget.
+    other = CSOClient(base_url="https://example.org/api.jsonrpc")
+    assert other._endpoint_throttle("cube")._state is cube._state
+
+
+@responses.activate
+def test_data_calls_wait_on_the_cube_budget_across_clients(sleeps):
+    """A second client's data call waits out the first client's 20 s gap."""
+    add_rpc(METADATA, "metadata_cpm01")
+    CSOClient().metadata("CPM01")
+    CSOClient().metadata("CPM01")
+    assert len(sleeps) == 1
+    assert 19.0 < sleeps[0] <= 20.0
 
 
 def test_faster_rate_raises():

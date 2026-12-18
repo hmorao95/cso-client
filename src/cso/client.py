@@ -18,13 +18,14 @@ import datetime as dt
 import json
 from collections.abc import Iterable
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import pandas as pd
 from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as _to_polars
 from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
-from wrapkit.http import RateLimit, RetryPolicy, Throttle
+from wrapkit.http import EndpointLimit, RateLimit, RetryPolicy
 from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
@@ -141,6 +142,12 @@ class CSOClient(BaseClient):
     default_timeout = DEFAULT_TIMEOUT
     rate_limit = RATE_LIMIT
     throttle_key = "ws.cso.ie"
+    # The calls PxStat throttles hard have a budget of their own, chosen by
+    # name (``call`` passes ``throttle="cube"``), under the key
+    # ``ws.cso.ie/cube`` (derived from ``throttle_key`` and the name).
+    rate_limits = MappingProxyType(
+        {"cube": EndpointLimit(CUBE_RATE_LIMIT, match=False)}
+    )
     retry_policy = RETRY_POLICY
     logger = _log
     error_class = CSOError
@@ -191,8 +198,12 @@ class CSOClient(BaseClient):
             raise ValueError(msg)
         self.lang = language
         # BaseClient builds the session (closed by ``close`` only when it made
-        # it), the User-Agent, the cache and ``_throttle``, the throttle of the
-        # calls PxStat does not throttle (RATE_LIMIT, key ``ws.cso.ie``).
+        # it), the User-Agent, the cache and two throttles, each shared by
+        # every client in the process: ``_throttle``, for the calls PxStat
+        # does not throttle (RATE_LIMIT, key ``ws.cso.ie``), and the strict
+        # "cube" one (``rate_limits``), built on the first data or metadata
+        # call, at the caller's rate only when that is slower than
+        # CUBE_RATE_LIMIT. Retries wait their turn; cache hits do not.
         super().__init__(
             base_url=base_url.rstrip("/"),
             timeout=timeout,
@@ -200,19 +211,6 @@ class CSOClient(BaseClient):
             requests_per_second=requests_per_second,
             cache_dir=cache_dir,
             cache_ttl=cache_ttl,
-        )
-        # Two throttles, each shared by every client in the process: this
-        # strict one gates the calls PxStat throttles (``call`` hands it to
-        # ``_send``), ``_throttle`` the rest. Retries wait their turn; cache
-        # hits do not.
-        slower = bool(requests_per_second) and (
-            1.0 / float(requests_per_second or 1.0) > CUBE_RATE_LIMIT.interval
-        )
-        self._cube_throttle = Throttle(
-            requests_per_second if slower else None,
-            _log,
-            limit=CUBE_RATE_LIMIT,
-            key="ws.cso.ie/cube",
         )
 
     def _repr_fields(self) -> dict[str, object]:
@@ -308,7 +306,7 @@ class CSOClient(BaseClient):
             label=method.rsplit(".", 1)[-1],
             log_label=method,
             cache=True,
-            throttle=self._cube_throttle if method in _CUBE_METHODS else None,
+            throttle="cube" if method in _CUBE_METHODS else None,
         )
         return _result_of(response, method)
 
