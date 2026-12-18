@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every import carries a comment on what the module uses it for, and every
+  docstring summary starts with "This module", "This class", "This method"
+  or "This function".
 - The data and metadata calls' budget is declared as a named entry of
   wrapkit 0.9's `rate_limits` table (`"cube"`, chosen with
   `_send(throttle="cube")`) instead of a throttle built in the constructor.

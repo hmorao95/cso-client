@@ -1,4 +1,5 @@
-"""PxStat time codes: what they look like and the date each one stands for.
+"""
+This module describes PxStat time codes: what they look like and the date each one stands for.
 
 A PxStat table has one time dimension, named ``TLIST(<frequency>)``, whose
 category codes spell the period compactly. The ones seen on the CSO's
@@ -20,16 +21,16 @@ PxStat also defines half-years and days; their codes (``2026H1``,
 first day, the same rule the author's other wrappers use.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
-import re
-from typing import TYPE_CHECKING
+import datetime as dt  # For the dates time codes stand for
+import re  # For the time code patterns
+from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
-import pandas as pd
+import pandas as pd  # For the Timestamp of a period
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable  # For the date-builder type hints
 
 __all__ = ["FREQUENCIES", "frequency_of", "period_date"]
 
@@ -77,7 +78,8 @@ _SHAPES: tuple[tuple[re.Pattern[str], Callable[..., dt.date]], ...] = (
 
 
 def frequency_of(dimension_id: str) -> str | None:
-    """Return the frequency code of a time dimension's name.
+    """
+    This function returns the frequency code of a time dimension's name.
 
     Args:
         dimension_id: A dimension id such as ``TLIST(M1)``.
@@ -91,7 +93,8 @@ def frequency_of(dimension_id: str) -> str | None:
 
 
 def _first_day(code: str) -> dt.date | None:
-    """Return the first day of the period a time code spells.
+    """
+    This function returns the first day of the period a time code spells.
 
     Args:
         code: The time code, stripped.
@@ -110,7 +113,8 @@ def _first_day(code: str) -> dt.date | None:
 
 
 def period_date(code: object) -> pd.Timestamp | None:
-    """Return the date a PxStat time code stands for: its period's first day.
+    """
+    This function returns the date a PxStat time code stands for: its period's first day.
 
     A year (``2025``) is 1 January; a year spanning two calendar years
     (``2025-2026``) is 1 January of the first; a half-year, quarter or month

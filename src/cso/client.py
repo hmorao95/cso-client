@@ -1,4 +1,5 @@
-"""HTTP client for the Central Statistics Office (CSO) Ireland PxStat API.
+"""
+This module provides the HTTP client for the Central Statistics Office (CSO) Ireland PxStat API.
 
 The public entry point is :class:`CSOClient`. It speaks PxStat's JSON-RPC
 interface (``https://ws.cso.ie/public/api.jsonrpc``), sending each call as a
@@ -12,44 +13,66 @@ throttled and cached like any other request. The RESTful download links of a
 table are kept in :attr:`cso.TableInfo.links`.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
-import json
-from collections.abc import Iterable
-from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, overload
+import datetime as dt  # For release dates and the ``since`` date
+import json  # For the JSON-RPC request body and its log line
+from collections.abc import Iterable  # For filter values that may be iterables
+from pathlib import Path  # For output file paths
+from types import MappingProxyType  # For the read-only per-endpoint limits
+from typing import (
+    TYPE_CHECKING,  # For imports needed only by the type checker
+    Any,  # For decoded, untyped JSON
+    Literal,  # For the ``as_polars`` overload flags
+    overload,  # For the pandas and polars signatures of ``data``
+)
 
-import pandas as pd
-from wrapkit.client import BaseClient
-from wrapkit.frames import as_polars as _to_polars
-from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
-from wrapkit.http import EndpointLimit, RateLimit, RetryPolicy
-from wrapkit.incremental import read_existing, select_new, upsert
-from wrapkit.io import write_frame
-from wrapkit.log import package_logger
+import pandas as pd  # For the data frames every query returns
+from wrapkit.client import BaseClient  # For the shared HTTP client base
+from wrapkit.frames import as_polars as _to_polars  # For the ``as_polars=True`` output
+from wrapkit.frames import (
+    empty_tidy,  # For the empty frame when nothing is selected
+    period_end,  # For the end of an ``end`` bound
+    period_start,  # For the start of a bound
+    tidy_frame,  # For the tidy frame update_csv writes
+)
+from wrapkit.http import (
+    EndpointLimit,  # For the data endpoint's own limit
+    RateLimit,  # For the request-rate limits
+    RetryPolicy,  # For the retry rules
+)
+from wrapkit.incremental import (
+    read_existing,  # For reading the stored CSV
+    select_new,  # For picking new and revised rows
+    upsert,  # For merging them into the stored rows
+)
+from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
+from wrapkit.log import package_logger  # For the package logger
 
 from cso.exceptions import (
-    BlockedError,
-    CSOError,
-    CSOHTTPError,
-    CSORPCError,
-    CSOThrottledError,
-    TableNotFoundError,
+    BlockedError,  # For a web page instead of data
+    CSOError,  # For the client's base error class
+    CSOHTTPError,  # For failure statuses
+    CSORPCError,  # For JSON-RPC error members
+    CSOThrottledError,  # For repeated HTTP 429 answers
+    TableNotFoundError,  # For unknown table codes
 )
-from cso.jsonstat import dims_of, to_tidy
-from cso.models import RecentTable, SearchResult, TableInfo
-from cso.periods import period_date
+from cso.jsonstat import dims_of, to_tidy  # For the tidy frame and its columns
+from cso.models import (
+    RecentTable,  # For recently released tables
+    SearchResult,  # For search hits
+    TableInfo,  # For table metadata
+)
+from cso.periods import period_date  # For dating time codes against the bounds
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping  # For the filter and selection type hints
 
-    import polars as pl
-    import requests
-    from wrapkit.cache import CacheDir
+    import polars as pl  # For the polars return type
+    import requests  # For the session type hint
+    from wrapkit.cache import CacheDir  # For the cache directory type hint
 
-    from cso.models import Dimension
+    from cso.models import Dimension  # For the dimension type hints
 
 DEFAULT_BASE_URL = "https://ws.cso.ie/public/api.jsonrpc"
 DEFAULT_TIMEOUT = 120.0
@@ -121,7 +144,8 @@ _log = package_logger("cso")
 
 
 class CSOClient(BaseClient):
-    """A thin, typed wrapper over the CSO's PxStat API.
+    """
+    This class is a thin, typed wrapper over the CSO's PxStat API.
 
     Example:
         >>> client = CSOClient()
@@ -166,7 +190,8 @@ class CSOClient(BaseClient):
         cache_dir: CacheDir = None,
         cache_ttl: float = DEFAULT_CACHE_TTL,
     ) -> None:
-        """Configure the client.
+        """
+        This method configures the client.
 
         Args:
             base_url: The JSON-RPC endpoint.
@@ -214,7 +239,8 @@ class CSOClient(BaseClient):
         )
 
     def _repr_fields(self) -> dict[str, object]:
-        """Show the language next to the timeout in ``repr``.
+        """
+        This method shows the language next to the timeout in ``repr``.
 
         Returns:
             The fields, such as ``{"timeout": 120.0, "lang": "en"}``.
@@ -228,7 +254,8 @@ class CSOClient(BaseClient):
         pairs: list[tuple[str, Any]],
         body: object = None,
     ) -> None:
-        """Log a call at DEBUG as ``GET <JSON-RPC method> <its params>``.
+        """
+        This method logs a call at DEBUG as ``GET <JSON-RPC method> <its params>``.
 
         Args:
             method: The HTTP method.
@@ -244,7 +271,8 @@ class CSOClient(BaseClient):
         )
 
     def _cacheable(self, resp: requests.Response) -> bool:  # ruff: ignore[unused-self] - a BaseClient hook
-        """Cache only answers that found something: a non-null ``result``.
+        """
+        This method caches only answers that found something: a non-null ``result``.
 
         Args:
             resp: An answer that passed ``_check``.
@@ -264,7 +292,8 @@ class CSOClient(BaseClient):
         )
 
     def _check(self, resp: requests.Response, label: str) -> None:
-        """Raise the package's error for a web page or a failure status.
+        """
+        This method raises the package's error for a web page or a failure status.
 
         Args:
             resp: The final answer (after retries).
@@ -276,7 +305,8 @@ class CSOClient(BaseClient):
     # -- low-level ---------------------------------------------------------
 
     def call(self, method: str, params: dict[str, Any]) -> Any:
-        """Call a JSON-RPC method (or read the cache) and return its result.
+        """
+        This method calls a JSON-RPC method (or reads the cache) and returns its result.
 
         The request is a GET with the JSON-RPC body in the ``data`` query
         parameter, which PxStat accepts like a POST.
@@ -313,7 +343,8 @@ class CSOClient(BaseClient):
     # -- discovery ---------------------------------------------------------
 
     def search(self, query: str) -> list[SearchResult]:
-        """Search the tables by keyword (title, subject, product, variables).
+        """
+        This method searches the tables by keyword (title, subject, product, variables).
 
         Args:
             query: Words to look for, such as ``"consumer price index"``.
@@ -334,7 +365,8 @@ class CSOClient(BaseClient):
         return hits
 
     def search_frame(self, query: str) -> pd.DataFrame:
-        """Search the tables and return one row per table.
+        """
+        This method searches the tables and returns one row per table.
 
         Args:
             query: Words to look for (see :meth:`search`).
@@ -362,7 +394,8 @@ class CSOClient(BaseClient):
         return pd.DataFrame(rows, columns=_SEARCH_COLUMNS)
 
     def recent_tables(self, since: str | dt.date | None = None) -> list[RecentTable]:
-        """List the tables released or revised since a date (``ReadCollection``).
+        """
+        This method lists the tables released or revised since a date (``ReadCollection``).
 
         Args:
             since: The first day to include (``"2026-12-01"`` or a date); by
@@ -384,7 +417,8 @@ class CSOClient(BaseClient):
         return tables
 
     def recent_frame(self, since: str | dt.date | None = None) -> pd.DataFrame:
-        """List the recently released tables as a DataFrame.
+        """
+        This method lists the recently released tables as a DataFrame.
 
         Args:
             since: The first day to include (see :meth:`recent_tables`).
@@ -410,7 +444,8 @@ class CSOClient(BaseClient):
     # -- metadata ----------------------------------------------------------
 
     def metadata(self, table: str) -> TableInfo:
-        """Fetch a table's metadata: dimensions, categories, units, release.
+        """
+        This method fetches a table's metadata: dimensions, categories, units, release.
 
         Args:
             table: The table (matrix) code, such as ``"CPM01"``.
@@ -430,7 +465,8 @@ class CSOClient(BaseClient):
         return TableInfo.from_dict(result)
 
     def dimensions(self, table: str | TableInfo) -> pd.DataFrame:
-        """List every category of every dimension of a table.
+        """
+        This method lists every category of every dimension of a table.
 
         Args:
             table: A table code, or metadata already fetched.
@@ -462,7 +498,8 @@ class CSOClient(BaseClient):
     def dataset_raw(
         self, table: str, selection: Mapping[str, Iterable[str]] | None = None
     ) -> dict[str, Any]:
-        """Fetch a table, or a slice of it, as the decoded JSON-stat 2.0 dataset.
+        """
+        This method fetches a table, or a slice of it, as the decoded JSON-stat 2.0 dataset.
 
         Args:
             table: The table code.
@@ -534,7 +571,8 @@ class CSOClient(BaseClient):
         labels: bool = True,
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
-        """Fetch a table's observations as a tidy (or wide) DataFrame.
+        """
+        This method fetches a table's observations as a tidy (or wide) DataFrame.
 
         Without ``filters``, ``start``, ``end`` or ``last`` the whole table is
         fetched in one request. With any of them the table's metadata is read
@@ -599,7 +637,8 @@ class CSOClient(BaseClient):
         end: str | None = None,
         last: int | None = None,
     ) -> pd.DataFrame:
-        """Fetch the slice of a table that the filters and bounds select.
+        """
+        This method fetches the slice of a table that the filters and bounds select.
 
         Args:
             info: The table's metadata.
@@ -634,7 +673,8 @@ class CSOClient(BaseClient):
         last: int | None = None,
         wide: bool = False,
     ) -> int:
-        """Fetch observations and write them to a CSV file.
+        """
+        This method fetches observations and writes them to a CSV file.
 
         Args:
             path: Destination CSV path.
@@ -664,7 +704,8 @@ class CSOClient(BaseClient):
         last: int | None = None,
         wide: bool = False,
     ) -> int:
-        """Fetch observations and write them to an Excel workbook (sheet ``data``).
+        """
+        This method fetches observations and writes them to an Excel workbook (sheet ``data``).
 
         Args:
             path: Destination ``.xlsx`` path.
@@ -694,7 +735,8 @@ class CSOClient(BaseClient):
         last: int | None = None,
         wide: bool = False,
     ) -> Path:
-        """Fetch observations and write them to a Parquet file.
+        """
+        This method fetches observations and writes them to a Parquet file.
 
         Args:
             path: Destination ``.parquet`` path.
@@ -721,7 +763,8 @@ class CSOClient(BaseClient):
         table: str | None = None,
         filters: Mapping[str, Any] | None = None,
     ) -> pd.DataFrame:
-        """Return only the observations newer than what ``existing`` holds.
+        """
+        This method returns only the observations newer than what ``existing`` holds.
 
         For each series (one combination of statistic and classification
         codes) the latest stored period is the cutoff and only later periods
@@ -751,7 +794,8 @@ class CSOClient(BaseClient):
         lookback_days: int = DEFAULT_LOOKBACK_DAYS,
         force: bool = False,
     ) -> pd.DataFrame:
-        """Incrementally update a tidy CSV file of one table in place.
+        """
+        This method incrementally updates a tidy CSV file of one table in place.
 
         The first run (file missing) writes the slice asked for. Later runs
         read the table's metadata (one request) and, when the table has not
@@ -823,7 +867,8 @@ class CSOClient(BaseClient):
         *,
         lookback_days: int | None,
     ) -> pd.DataFrame:
-        """Fetch the slice, keeping rows past each stored series' cutoff.
+        """
+        This method fetches the slice, keeping rows past each stored series' cutoff.
 
         The cutoff is the latest date ``stored`` holds for the series. With
         ``lookback_days=None`` only rows strictly after it are kept; otherwise
@@ -906,7 +951,8 @@ _DIMENSION_COLUMNS = [
 
 
 def _check_status(response: requests.Response, url: str) -> None:
-    """Raise the package's error for a web page or a failure status.
+    """
+    This function raises the package's error for a web page or a failure status.
 
     Args:
         response: The final answer (after retries).
@@ -934,7 +980,8 @@ def _check_status(response: requests.Response, url: str) -> None:
 
 
 def _result_of(response: requests.Response, method: str) -> Any:
-    """Return the JSON-RPC ``result`` of an answer that passed ``_check``.
+    """
+    This function returns the JSON-RPC ``result`` of an answer that passed ``_check``.
 
     Args:
         response: The final answer (after retries).
@@ -968,7 +1015,8 @@ def _result_of(response: requests.Response, method: str) -> Any:
 
 
 def _objects(items: Any) -> list[dict[str, Any]]:
-    """Return the objects of a JSON list, ignoring anything else.
+    """
+    This function returns the objects of a JSON list, ignoring anything else.
 
     Args:
         items: The decoded JSON (a list, or ``None``).
@@ -982,7 +1030,8 @@ def _objects(items: Any) -> list[dict[str, Any]]:
 
 
 def _table_code(table: object) -> str:
-    """Validate a table code.
+    """
+    This function validates a table code.
 
     Args:
         table: The code given.
@@ -1001,7 +1050,8 @@ def _table_code(table: object) -> str:
 
 
 def _day(since: str | dt.date | None) -> str:
-    """Turn the ``since`` argument into the service's ``YYYY-MM-DD``.
+    """
+    This function turns the ``since`` argument into the service's ``YYYY-MM-DD``.
 
     Args:
         since: A date, an ISO date text, or ``None`` for seven days ago.
@@ -1028,7 +1078,8 @@ def _day(since: str | dt.date | None) -> str:
 
 
 def _values(raw: object) -> list[str]:
-    """Turn one filter's value into a list of texts.
+    """
+    This function turns one filter's value into a list of texts.
 
     Args:
         raw: A text, a number, or an iterable of them.
@@ -1043,7 +1094,8 @@ def _values(raw: object) -> list[str]:
 
 
 def _match(dim: Dimension, value: str) -> str | None:
-    """Return the code ``value`` names in a dimension: a code or a label.
+    """
+    This function returns the code ``value`` names in a dimension: a code or a label.
 
     Args:
         dim: The dimension.
@@ -1064,7 +1116,8 @@ def _match(dim: Dimension, value: str) -> str | None:
 def resolve_filters(
     info: TableInfo, filters: Mapping[str, Any] | None
 ) -> dict[str, list[str]]:
-    """Translate filters into the category codes of each dimension.
+    """
+    This function translates filters into the category codes of each dimension.
 
     Args:
         info: The table's metadata.
@@ -1114,7 +1167,8 @@ def resolve_filters(
 def _bounds(
     start: str | None, end: str | None
 ) -> tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None]:
-    """Parse the ``start`` and ``end`` bounds.
+    """
+    This function parses the ``start`` and ``end`` bounds.
 
     Args:
         start: Lower bound text, or ``None``.
@@ -1138,7 +1192,8 @@ def _within(
     date: object,
     bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
 ) -> bool:
-    """Tell whether a period's date is within the bounds.
+    """
+    This function tells whether a period's date is within the bounds.
 
     Args:
         date: The period's first day (``None`` or ``NaT`` when unknown).
@@ -1165,7 +1220,8 @@ def _periods_within(
     bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
     last: int | None,
 ) -> list[str]:
-    """Select the time codes within the bounds, then the latest ``last``.
+    """
+    This function selects the time codes within the bounds, then the latest ``last``.
 
     Args:
         codes: Time codes, oldest first.
@@ -1191,7 +1247,8 @@ def _filter_dates(
     frame: pd.DataFrame,
     bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
 ) -> pd.DataFrame:
-    """Keep the rows of a tidy frame between the bounds.
+    """
+    This function keeps the rows of a tidy frame between the bounds.
 
     Args:
         frame: A tidy frame.
@@ -1207,7 +1264,8 @@ def _filter_dates(
 
 
 def _series_columns(info: TableInfo) -> list[str]:
-    """Return the code columns that identify a series (all but time).
+    """
+    This function returns the code columns that identify a series (all but time).
 
     Args:
         info: The table's metadata.
@@ -1223,7 +1281,8 @@ def _series_columns(info: TableInfo) -> list[str]:
 
 
 def _key_columns(info: TableInfo) -> list[str]:
-    """Return the columns that identify a row: the series and its period.
+    """
+    This function returns the columns that identify a row: the series and its period.
 
     Args:
         info: The table's metadata.
@@ -1235,7 +1294,8 @@ def _key_columns(info: TableInfo) -> list[str]:
 
 
 def _series_key(frame: pd.DataFrame, columns: list[str]) -> pd.Series:
-    """Join a frame's series columns into one text key per row.
+    """
+    This function joins a frame's series columns into one text key per row.
 
     Args:
         frame: A tidy frame.
@@ -1249,7 +1309,8 @@ def _series_key(frame: pd.DataFrame, columns: list[str]) -> pd.Series:
 
 
 def _stored_table(stored: pd.DataFrame, table: str | None) -> str:
-    """Pick the table an incremental update is about.
+    """
+    This function picks the table an incremental update is about.
 
     Args:
         stored: The stored rows.
@@ -1281,7 +1342,8 @@ def _stored_table(stored: pd.DataFrame, table: str | None) -> str:
 
 
 def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str]]:
-    """Rebuild the filters of a stored slice from the codes it holds.
+    """
+    This function rebuilds the filters of a stored slice from the codes it holds.
 
     A slice fetched with filters is the cross product of the chosen codes, so
     the stored codes of each dimension give it back.
@@ -1303,7 +1365,8 @@ def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str
 
 
 def _unchanged_since(info: TableInfo, path: Path) -> bool:
-    """Tell whether a table was last released before a file was written.
+    """
+    This function tells whether a table was last released before a file was written.
 
     Args:
         info: The table's metadata.
@@ -1323,7 +1386,8 @@ def _unchanged_since(info: TableInfo, path: Path) -> bool:
 
 
 def _check_columns(stored: pd.DataFrame, info: TableInfo) -> None:
-    """Check that stored rows have this table's tidy columns.
+    """
+    This function checks that stored rows have this table's tidy columns.
 
     Args:
         stored: The stored rows.
@@ -1344,7 +1408,8 @@ def _check_columns(stored: pd.DataFrame, info: TableInfo) -> None:
 
 
 def _load_existing(existing: pd.DataFrame | str | Path | None) -> pd.DataFrame:
-    """Read the ``existing`` argument into a frame of stored rows.
+    """
+    This function reads the ``existing`` argument into a frame of stored rows.
 
     Args:
         existing: A tidy DataFrame, a CSV path, or ``None``.
@@ -1371,7 +1436,8 @@ def _load_existing(existing: pd.DataFrame | str | Path | None) -> pd.DataFrame:
 def to_wide(
     frame: pd.DataFrame, info: TableInfo, *, labels: bool = True
 ) -> pd.DataFrame:
-    """Pivot a tidy frame to ``date``, ``period`` and one column per series.
+    """
+    This function pivots a tidy frame to ``date``, ``period`` and one column per series.
 
     A series is one combination of the statistic and the classifications;
     only the dimensions that vary in ``frame`` name it. With ``labels`` the

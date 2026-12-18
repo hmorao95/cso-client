@@ -1,4 +1,5 @@
-"""JSON-stat 2.0 datasets, as PxStat sends them, to the tidy long frame.
+"""
+This module turns JSON-stat 2.0 datasets, as PxStat sends them, into the tidy long frame.
 
 A JSON-stat dataset holds its values as one flat array in row-major order over
 the dimensions listed in ``id`` (the last dimension varies fastest), or as an
@@ -7,27 +8,28 @@ array over the categories, adds the labels, the date of each time code and the
 unit of each statistic.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import math
-from typing import TYPE_CHECKING, Any
+import math  # For NaN checks and the cell count
+from typing import TYPE_CHECKING, Any  # For type-only imports and decoded JSON
 
-import pandas as pd
-from wrapkit.frames import empty_tidy, tidy_frame
+import pandas as pd  # For the tidy data frame
+from wrapkit.frames import empty_tidy, tidy_frame  # For the tidy frame, empty or not
 
-from cso.models import TableInfo
-from cso.periods import period_date
+from cso.models import TableInfo  # For table metadata read from the dataset
+from cso.periods import period_date  # For each period's date
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Sequence  # For the dimension list type hints
 
-    from cso.models import Dimension
+    from cso.models import Dimension  # For the dimension type hints
 
 __all__ = ["dims_of", "to_tidy", "values_of"]
 
 
 def dims_of(info: TableInfo) -> list[str]:
-    """Return the tidy frame's dimension columns for a table.
+    """
+    This function returns the tidy frame's dimension columns for a table.
 
     Args:
         info: The table's metadata (or the parsed dataset).
@@ -48,7 +50,8 @@ def dims_of(info: TableInfo) -> list[str]:
 
 
 def values_of(dataset: dict[str, Any], size: int) -> list[float | None]:
-    """Return a dataset's values as a dense list of ``size`` numbers.
+    """
+    This function returns a dataset's values as a dense list of ``size`` numbers.
 
     Args:
         dataset: The decoded dataset.
@@ -76,7 +79,8 @@ def values_of(dataset: dict[str, Any], size: int) -> list[float | None]:
 
 
 def _number(value: object) -> float | None:
-    """Read one JSON-stat value as a float.
+    """
+    This function reads one JSON-stat value as a float.
 
     Args:
         value: A number, ``None``, or a text such as ``".."``.
@@ -94,7 +98,8 @@ def _number(value: object) -> float | None:
 
 
 def _cells(dims: Sequence[Dimension]) -> pd.DataFrame:
-    """Return every combination of the dimensions' codes, in row-major order.
+    """
+    This function returns every combination of the dimensions' codes, in row-major order.
 
     Args:
         dims: The dimensions, in the dataset's ``id`` order.
@@ -109,7 +114,8 @@ def _cells(dims: Sequence[Dimension]) -> pd.DataFrame:
 
 
 def to_tidy(dataset: dict[str, Any], info: TableInfo | None = None) -> pd.DataFrame:
-    """Turn a JSON-stat 2.0 dataset into the tidy long frame.
+    """
+    This function turns a JSON-stat 2.0 dataset into the tidy long frame.
 
     Args:
         dataset: The decoded ``ReadDataset`` result.
@@ -155,7 +161,8 @@ def to_tidy(dataset: dict[str, Any], info: TableInfo | None = None) -> pd.DataFr
 
 
 def _matching(meta: TableInfo, dim: Dimension) -> Dimension:
-    """Return ``meta``'s dimension with ``dim``'s id (``dim`` if none).
+    """
+    This function returns ``meta``'s dimension with ``dim``'s id (``dim`` if none).
 
     Args:
         meta: The table's metadata.

@@ -1,17 +1,18 @@
-"""Exception types raised by the :mod:`cso` package."""
+"""This module provides the exception types raised by the :mod:`cso` package."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
 
 class CSOError(Exception):
-    """Base class for all errors raised by this package."""
+    """This class is the base class for all errors raised by this package."""
 
 
 class CSOHTTPError(CSOError):
-    """Raised when the CSO API answers with a non-success HTTP status."""
+    """This class is raised when the CSO API answers with a non-success HTTP status."""
 
     def __init__(self, status_code: int, url: str, message: str = "") -> None:
-        """Store request context alongside the human-readable message.
+        """
+        This method stores request context alongside the human-readable message.
 
         Args:
             status_code: HTTP status code returned by the service.
@@ -30,7 +31,8 @@ class CSOHTTPError(CSOError):
 
 
 class CSOThrottledError(CSOHTTPError):
-    """Raised when the CSO keeps refusing requests as too frequent (HTTP 429).
+    """
+    This class is raised when the CSO keeps refusing requests as too frequent (HTTP 429).
 
     PxStat counts anonymous data and metadata requests per IP address and
     User-Agent over a rolling window; wait a few minutes before trying again.
@@ -38,10 +40,11 @@ class CSOThrottledError(CSOHTTPError):
 
 
 class CSORPCError(CSOError):
-    """Raised when the JSON-RPC endpoint answers with an ``error`` member."""
+    """This class is raised when the JSON-RPC endpoint answers with an ``error`` member."""
 
     def __init__(self, method: str, code: int | None, message: str) -> None:
-        """Record the failed method and the service's error.
+        """
+        This method records the failed method and the service's error.
 
         Args:
             method: The JSON-RPC method that was called.
@@ -57,10 +60,11 @@ class CSORPCError(CSOError):
 
 
 class TableNotFoundError(CSOError):
-    """Raised when a table (matrix) code is unknown to the CSO."""
+    """This class is raised when a table (matrix) code is unknown to the CSO."""
 
     def __init__(self, table: str) -> None:
-        """Record the missing table code.
+        """
+        This method records the missing table code.
 
         Args:
             table: The table code the service did not find.
@@ -70,7 +74,8 @@ class TableNotFoundError(CSOError):
 
 
 class BlockedError(CSOError):
-    """Raised when the service answers with a web page instead of data.
+    """
+    This class is raised when the service answers with a web page instead of data.
 
     That is what a bot challenge, a maintenance page or a firewall block looks
     like. The client does not try to get past it.

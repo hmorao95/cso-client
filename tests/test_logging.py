@@ -1,23 +1,23 @@
-"""Tests for the library's logging."""
+"""This module tests the library's logging."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import logging
+import logging  # For the package logger and its handlers
 
-import responses
+import responses  # For mocking the service's answers
 
-from tests.conftest import DATASET, add_rpc
+from tests.conftest import DATASET, add_rpc  # For registering data answers
 
 
 def test_library_is_silent_by_default():
-    """Importing the package only attaches a NullHandler to its logger."""
+    """This function checks that importing the package only attaches a NullHandler to its logger."""
     log = logging.getLogger("cso")
     assert any(isinstance(h, logging.NullHandler) for h in log.handlers)
 
 
 @responses.activate
 def test_requests_and_summaries_are_logged(client, caplog):
-    """Each call logs its method at DEBUG; each fetch a summary at INFO."""
+    """This function checks that each call logs its method at DEBUG; each fetch a summary at INFO."""
     add_rpc(DATASET, "dataset_msa03")
     with caplog.at_level(logging.DEBUG, logger="cso"):
         client.data("MSA03")
@@ -30,8 +30,8 @@ def test_requests_and_summaries_are_logged(client, caplog):
 
 @responses.activate
 def test_cache_hits_are_logged(tmp_path, caplog):
-    """A cache hit is logged at DEBUG."""
-    from cso import CSOClient
+    """This function checks that a cache hit is logged at DEBUG."""
+    from cso import CSOClient  # For the client whose cache hits are logged
 
     add_rpc(DATASET, "dataset_msa03")
     client = CSOClient(cache_dir=tmp_path)

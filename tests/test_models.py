@@ -1,17 +1,23 @@
-"""Tests for the typed models."""
+"""This module tests the typed models."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
+import datetime as dt  # For expected timestamps
 
-import pytest
+import pytest  # For parametrized cases and raises checks
 
-from cso.models import RecentTable, SearchResult, TableInfo, api_datetime, dimensions_of
-from tests.conftest import load
+from cso.models import (
+    RecentTable,  # For the collection model under test
+    SearchResult,  # For the search model under test
+    TableInfo,  # For the metadata model under test
+    api_datetime,  # For the timestamp reader under test
+    dimensions_of,  # For the dimension reader under test
+)
+from tests.conftest import load  # For loading recorded answers
 
 
 def test_table_info_from_metadata():
-    """The CPI metadata gives the dimensions, units and release details."""
+    """This function checks that the CPI metadata gives the dimensions, units and release details."""
     info = TableInfo.from_dict(load("metadata_cpm01")["result"])
 
     assert info.code == "CPM01"
@@ -53,20 +59,20 @@ def test_table_info_from_metadata():
     ],
 )
 def test_dimension_lookup(key):
-    """A dimension is found by id, label or column, ignoring case."""
+    """This function checks that a dimension is found by id, label or column, ignoring case."""
     info = TableInfo.from_dict(load("metadata_cpm01")["result"])
     assert info.dimension(key).id in {"STATISTIC", "C01779V03424", "TLIST(M1)"}
 
 
 def test_unknown_dimension():
-    """An unknown dimension names the ones the table has."""
+    """This function checks that an unknown dimension names the ones the table has."""
     info = TableInfo.from_dict(load("metadata_cpm01")["result"])
     with pytest.raises(KeyError, match="Commodity Group"):
         info.dimension("Sex")
 
 
 def test_columns_avoid_clashes():
-    """A classification whose label clashes takes its id instead."""
+    """This function checks that a classification whose label clashes takes its id instead."""
     dataset = {
         "id": ["A", "B", "C"],
         "dimension": {
@@ -83,7 +89,7 @@ def test_columns_avoid_clashes():
 
 
 def test_table_without_time_or_statistic():
-    """A table may lack time or a statistic."""
+    """This function checks that a table may lack time or a statistic."""
     info = TableInfo.from_dict(
         {"id": ["X"], "dimension": {"X": {"category": {"index": ["1"]}}}}
     )
@@ -95,7 +101,7 @@ def test_table_without_time_or_statistic():
 
 
 def test_api_datetime():
-    """Timestamps with and without a zone; junk is None."""
+    """This function checks that timestamps with and without a zone are read and junk is None."""
     assert api_datetime("2026-12-10T11:00:00.000Z") == dt.datetime(
         2026, 12, 10, 11, tzinfo=dt.UTC
     )
@@ -108,7 +114,7 @@ def test_api_datetime():
 
 
 def test_search_result():
-    """A search hit keeps the code, title and covered periods."""
+    """This function checks that a search hit keeps the code, title and covered periods."""
     hit = SearchResult.from_dict(load("search_cpi")["result"][0])
     assert hit.code == "CPM23"
     assert hit.title == "EU Harmonised Index of Consumer Prices"
@@ -123,7 +129,7 @@ def test_search_result():
 
 
 def test_recent_table():
-    """A collection item keeps the time dimension and its periods."""
+    """This function checks that a collection item keeps the time dimension and its periods."""
     item = RecentTable.from_dict(load("collection_recent")["result"]["link"]["item"][0])
     assert item.code == "VSA111"
     assert item.time_dimension == "TLIST(A1)"
