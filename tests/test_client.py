@@ -1,33 +1,33 @@
-"""Tests for :class:`cso.CSOClient` against recorded answers."""
+"""This module tests :class:`cso.CSOClient` against recorded answers."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
+import datetime as dt  # For dates and timestamps
 
-import pandas as pd
-import pytest
-import responses
+import pandas as pd  # For expected timestamps
+import pytest  # For raises checks and parametrized cases
+import responses  # For mocking the service's answers
 
 from cso import (
-    BlockedError,
-    CSOClient,
-    CSOHTTPError,
-    CSORPCError,
-    CSOThrottledError,
-    TableNotFoundError,
+    BlockedError,  # For the web-page error
+    CSOClient,  # For the client under test
+    CSOHTTPError,  # For the HTTP error
+    CSORPCError,  # For the JSON-RPC error
+    CSOThrottledError,  # For the throttling error
+    TableNotFoundError,  # For the unknown-table error
 )
-from cso.client import _day, _values
+from cso.client import _day, _values  # For the date and filter-value helpers under test
 from tests.conftest import (
-    BASE,
-    COLLECTION,
-    CPI_FILTERS,
-    DATASET,
-    METADATA,
-    SEARCH,
-    add_cpi,
-    add_rpc,
-    body_of,
-    load,
+    BASE,  # For the service URL
+    COLLECTION,  # For the collection method name
+    CPI_FILTERS,  # For the CPI slice's filters
+    DATASET,  # For the data method name
+    METADATA,  # For the metadata method name
+    SEARCH,  # For the search method name
+    add_cpi,  # For registering the CPI answers
+    add_rpc,  # For registering recorded answers
+    body_of,  # For reading the JSON-RPC body sent
+    load,  # For loading recorded answers
 )
 
 # --------------------------------------------------------------------------- #
@@ -36,19 +36,19 @@ from tests.conftest import (
 
 
 def test_bad_language():
-    """Only English and Irish are offered."""
+    """This function checks that only English and Irish are offered."""
     with pytest.raises(ValueError, match="lang must be one of en, ga"):
         CSOClient(lang="fr")
 
 
 def test_irish_is_accepted():
-    """``lang="GA"`` is normalised to ``ga``."""
+    """This function checks that ``lang="GA"`` is normalised to ``ga``."""
     assert CSOClient(lang="GA").lang == "ga"
 
 
 def test_session_is_reused_and_left_open():
-    """A caller's session is used and not closed by the client."""
-    import requests
+    """This function checks that a caller's session is used and not closed by the client."""
+    import requests  # For a caller's own session
 
     session = requests.Session()
     with CSOClient(session=session) as client:
@@ -57,14 +57,14 @@ def test_session_is_reused_and_left_open():
 
 
 def test_repr_shows_the_timeout_and_language():
-    """The client describes itself by its class, timeout and language."""
+    """This function checks that the client describes itself by its class, timeout and language."""
     assert repr(CSOClient(timeout=30, lang="ga")) == "CSOClient(timeout=30, lang='ga')"
 
 
 @responses.activate
 def test_own_user_agent_through_a_callers_session():
-    """The client's User-Agent is sent even when the caller's session has one."""
-    import requests
+    """This function checks that the client's User-Agent is sent even when the caller's session has one."""
+    import requests  # For a caller's own session
 
     add_rpc(SEARCH, "search_cpi")
     session = requests.Session()
@@ -80,7 +80,7 @@ def test_own_user_agent_through_a_callers_session():
 
 @responses.activate
 def test_search(client):
-    """The search sends the words and language, and parses the hits."""
+    """This function checks that the search sends the words and language, and parses the hits."""
     add_rpc(SEARCH, "search_cpi")
     hits = client.search("  consumer price index ")
 
@@ -93,7 +93,7 @@ def test_search(client):
 
 @responses.activate
 def test_search_frame(client):
-    """The hits as a DataFrame."""
+    """This function checks that the hits come back as a DataFrame."""
     add_rpc(SEARCH, "search_cpi")
     frame = client.search_frame("consumer price index")
     assert frame.columns.tolist()[:3] == ["table", "title", "subject"]
@@ -104,7 +104,7 @@ def test_search_frame(client):
 
 @responses.activate
 def test_search_without_hits(client):
-    """A null result is no hits; the frame keeps its columns."""
+    """This function checks that a null result is no hits; the frame keeps its columns."""
     add_rpc(SEARCH, {"jsonrpc": "2.0", "result": None, "id": "1"})
     frame = client.search_frame("zzzz")
     assert frame.empty
@@ -112,14 +112,14 @@ def test_search_without_hits(client):
 
 
 def test_blank_search(client):
-    """A blank query is refused before any request."""
+    """This function checks that a blank query is refused before any request."""
     with pytest.raises(ValueError, match="words to search"):
         client.search("  ")
 
 
 @responses.activate
 def test_recent_tables(client):
-    """The collection since a date, newest first."""
+    """This function checks that the collection since a date comes back newest first."""
     add_rpc(COLLECTION, "collection_recent")
     tables = client.recent_tables("2026-12-11")
 
@@ -134,7 +134,7 @@ def test_recent_tables(client):
 
 @responses.activate
 def test_recent_frame_default_week(client):
-    """By default the last seven days are asked for."""
+    """This function checks that by default the last seven days are asked for."""
     add_rpc(COLLECTION, "collection_recent")
     frame = client.recent_frame()
     sent = body_of(responses.calls[0].request)["params"]["datefrom"]
@@ -154,13 +154,13 @@ def test_recent_frame_default_week(client):
 
 @responses.activate
 def test_recent_tables_empty(client):
-    """A null result lists nothing."""
+    """This function checks that a null result lists nothing."""
     add_rpc(COLLECTION, {"jsonrpc": "2.0", "result": None, "id": "1"})
     assert client.recent_tables(dt.date(2026, 12, 11)) == []
 
 
 def test_day_argument():
-    """Dates, datetimes and ISO text are accepted; other text is not."""
+    """This function checks that dates, datetimes and ISO text are accepted; other text is not."""
     assert _day(dt.datetime(2026, 12, 1, 9, tzinfo=dt.UTC)) == "2026-12-01"
     assert _day(dt.date(2026, 12, 1)) == "2026-12-01"
     assert _day(" 2026-12-01 ") == "2026-12-01"
@@ -175,7 +175,7 @@ def test_day_argument():
 
 @responses.activate
 def test_metadata(client):
-    """ReadMetadata asks for JSON-stat 2.0 in the client's language."""
+    """This function checks that ReadMetadata asks for JSON-stat 2.0 in the client's language."""
     add_rpc(METADATA, "metadata_cpm01")
     info = client.metadata(" CPM01 ")
     assert info.code == "CPM01"
@@ -188,7 +188,7 @@ def test_metadata(client):
 
 @responses.activate
 def test_unknown_table(client):
-    """A null result means the table does not exist."""
+    """This function checks that a null result means the table does not exist."""
     add_rpc(METADATA, "result_null")
     add_rpc(DATASET, "result_null")
     with pytest.raises(TableNotFoundError, match="NOPE99"):
@@ -199,14 +199,14 @@ def test_unknown_table(client):
 
 
 def test_blank_table(client):
-    """A blank table code is refused."""
+    """This function checks that a blank table code is refused."""
     with pytest.raises(ValueError, match="table code"):
         client.metadata(" ")
 
 
 @responses.activate
 def test_dimensions(client):
-    """Every category of every dimension, with units for statistics."""
+    """This function checks that every category of every dimension is listed, with units for statistics."""
     add_rpc(METADATA, "metadata_cpm01")
     frame = client.dimensions("CPM01")
 
@@ -227,7 +227,7 @@ def test_dimensions(client):
 
 @responses.activate
 def test_whole_table_is_one_request(client):
-    """Without filters the whole table comes in one request."""
+    """This function checks that without filters the whole table comes in one request."""
     add_rpc(DATASET, "dataset_msa03", matrix="MSA03")
     frame = client.data("MSA03")
 
@@ -242,7 +242,7 @@ def test_whole_table_is_one_request(client):
 
 @responses.activate
 def test_filters_go_to_the_server(client):
-    """Filters are checked against the metadata, then sent as a query."""
+    """This function checks that filters are checked against the metadata, then sent as a query."""
     add_cpi()
     frame = client.data(
         "CPM01",
@@ -265,7 +265,7 @@ def test_filters_go_to_the_server(client):
 
 @responses.activate
 def test_label_with_commas_is_one_category(client):
-    """A label containing commas is not split when it is a label itself."""
+    """This function checks that a label containing commas is not split when it is a label itself."""
     add_cpi()
     client.data(
         "CPM01", {"commodity_group": "Housing, water, electricity, gas and other fuels"}
@@ -276,7 +276,7 @@ def test_label_with_commas_is_one_category(client):
 
 @responses.activate
 def test_start_end_and_last_select_periods(client):
-    """Bounds and ``last`` become a list of time codes."""
+    """This function checks that bounds and ``last`` become a list of time codes."""
     add_cpi()
     frame = client.data("CPM01", CPI_FILTERS, start="2025-03", end="2025", last=4)
 
@@ -294,7 +294,7 @@ def test_start_end_and_last_select_periods(client):
 
 @responses.activate
 def test_inclusive_day_bound(client):
-    """A full-date ``end`` is inclusive."""
+    """This function checks that a full-date ``end`` is inclusive."""
     add_cpi()
     frame = client.data("CPM01", CPI_FILTERS, end="2025-09-01")
     assert frame["period"].max() == "202509"
@@ -302,7 +302,7 @@ def test_inclusive_day_bound(client):
 
 @responses.activate
 def test_time_filter_and_bounds_intersect(client):
-    """A time filter and bounds both apply."""
+    """This function checks that a time filter and bounds both apply."""
     add_cpi()
     client.data("CPM01", {"time": ["202401", "202512"]}, start="2025")
     params = body_of(responses.calls[1].request)["params"]
@@ -311,7 +311,7 @@ def test_time_filter_and_bounds_intersect(client):
 
 @responses.activate
 def test_nothing_selected_sends_no_data_request(client):
-    """When no period is left, the frame is empty and no data is asked for."""
+    """This function checks that when no period is left, the frame is empty and no data is asked for."""
     add_cpi()
     frame = client.data("CPM01", CPI_FILTERS, start="2030")
     assert frame.empty
@@ -321,7 +321,7 @@ def test_nothing_selected_sends_no_data_request(client):
 
 @responses.activate
 def test_repeated_dimension_narrows(client):
-    """The same dimension named twice keeps only the codes both name."""
+    """This function checks that the same dimension named twice keeps only the codes both name."""
     add_cpi()
     client.data(
         "CPM01", {"statistic": ["CPM01C07", "CPM01C08"], "STATISTIC": "CPM01C07"}
@@ -332,7 +332,7 @@ def test_repeated_dimension_narrows(client):
 
 @responses.activate
 def test_unknown_category(client):
-    """An unknown code is refused, listing the dimension's codes."""
+    """This function checks that an unknown code is refused, listing the dimension's codes."""
     add_rpc(METADATA, "metadata_cpm01")
     with pytest.raises(
         ValueError,
@@ -345,7 +345,7 @@ def test_unknown_category(client):
 
 @responses.activate
 def test_unknown_dimension_in_filter(client):
-    """An unknown dimension is a ValueError."""
+    """This function checks that an unknown dimension is a ValueError."""
     add_rpc(METADATA, "metadata_cpm01")
     with pytest.raises(ValueError, match="has no dimension 'Sex'"):
         client.data("CPM01", {"Sex": "1"})
@@ -354,14 +354,14 @@ def test_unknown_dimension_in_filter(client):
 @pytest.mark.parametrize("bad", [0, -1, True, 2.5])
 @responses.activate
 def test_last_must_be_positive(client, bad):
-    """``last`` is a positive whole number."""
+    """This function checks that ``last`` is a positive whole number."""
     add_rpc(METADATA, "metadata_cpm01")
     with pytest.raises(ValueError, match="last must be a positive"):
         client.data("CPM01", CPI_FILTERS, last=bad)
 
 
 def test_filter_values():
-    """Values may be text, numbers or iterables."""
+    """This function checks that values may be text, numbers or iterables."""
     assert _values("01") == ["01"]
     assert _values(1) == ["1"]
     assert _values(["a", " ", "b"]) == ["a", "b"]
@@ -370,7 +370,7 @@ def test_filter_values():
 
 @responses.activate
 def test_wide_with_labels(client):
-    """The wide frame names series by their labels."""
+    """This function checks that the wide frame names series by their labels."""
     add_cpi()
     wide = client.data("CPM01", CPI_FILTERS, wide=True)
 
@@ -387,7 +387,7 @@ def test_wide_with_labels(client):
 
 @responses.activate
 def test_wide_with_codes(client):
-    """``labels=False`` names series by codes; constant dimensions drop out."""
+    """This function checks that ``labels=False`` names series by codes; constant dimensions drop out."""
     add_cpi()
     wide = client.data("CPM01", CPI_FILTERS, wide=True, labels=False)
     assert wide.columns.tolist() == [
@@ -402,14 +402,14 @@ def test_wide_with_codes(client):
 
 @responses.activate
 def test_wide_single_series(client):
-    """A single series is named by its statistic."""
+    """This function checks that a single series is named by its statistic."""
     add_rpc(DATASET, "dataset_msa03", matrix="MSA03")
     frame = client.data("MSA03")
     one = frame[
         (frame["statistic"] == "MSA03C01") & (frame["nace_rev_2_sector"] == "-")
     ]
-    from cso.client import to_wide
-    from cso.models import TableInfo
+    from cso.client import to_wide  # For the wide pivot under test
+    from cso.models import TableInfo  # For the table's metadata
 
     info = TableInfo.from_dict(load("dataset_msa03")["result"])
     wide = to_wide(one, info)
@@ -419,7 +419,7 @@ def test_wide_single_series(client):
 
 @responses.activate
 def test_wide_falls_back_to_codes_when_labels_repeat(client):
-    """Labels that repeat would merge series: codes are used instead."""
+    """This function checks that labels that repeat would merge series: codes are used instead."""
     data = load("metadata_cpm01")
     labels = data["result"]["dimension"]["C01779V03424"]["category"]["label"]
     labels["01"] = labels["-"]
@@ -436,8 +436,8 @@ def test_wide_falls_back_to_codes_when_labels_repeat(client):
 
 @responses.activate
 def test_as_polars(client):
-    """``as_polars=True`` returns a polars DataFrame."""
-    import polars as pl
+    """This function checks that ``as_polars=True`` returns a polars DataFrame."""
+    import polars as pl  # For checking the polars frame type
 
     add_rpc(DATASET, "dataset_msa03")
     frame = client.data("MSA03", as_polars=True)
@@ -447,7 +447,7 @@ def test_as_polars(client):
 
 @responses.activate
 def test_writers(client, tmp_path):
-    """CSV, Excel and Parquet writers report what they wrote."""
+    """This function checks that CSV, Excel and Parquet writers report what they wrote."""
     add_rpc(DATASET, "dataset_msa03")
     assert client.to_csv(tmp_path / "a.csv", "MSA03") == 240
     assert client.to_excel(tmp_path / "a.xlsx", "MSA03", wide=True) == 5
@@ -463,7 +463,7 @@ def test_writers(client, tmp_path):
 
 @responses.activate
 def test_rpc_error(client):
-    """A JSON-RPC error member raises CSORPCError."""
+    """This function checks that a JSON-RPC error member raises CSORPCError."""
     add_rpc(SEARCH, "error_method")
     with pytest.raises(
         CSORPCError, match=r"failed \(-32601\): Method not found"
@@ -474,7 +474,7 @@ def test_rpc_error(client):
 
 @responses.activate
 def test_rpc_error_as_text(client):
-    """A bare error member is reported too."""
+    """This function checks that a bare error member is reported too."""
     add_rpc(SEARCH, {"jsonrpc": "2.0", "error": "boom", "id": "1"})
     with pytest.raises(CSORPCError, match="boom") as info:
         client.search("cpi")
@@ -483,7 +483,7 @@ def test_rpc_error_as_text(client):
 
 @responses.activate
 def test_throttled(client, sleeps):
-    """HTTP 429 is retried, then reported as throttling."""
+    """This function checks that HTTP 429 is retried, then reported as throttling."""
     for _ in range(4):
         responses.get(BASE, status=429, body="Too many requests")
     with pytest.raises(CSOThrottledError, match="429") as info:
@@ -495,8 +495,8 @@ def test_throttled(client, sleeps):
 
 @responses.activate
 def test_connection_error_keeps_its_type(client, sleeps):
-    """A dropped connection is retried, then raised as the requests error."""
-    import requests
+    """This function checks that a dropped connection is retried, then raised as the requests error."""
+    import requests  # For the connection error the fake raises
 
     for _ in range(4):
         responses.get(BASE, body=requests.ConnectionError("connection refused"))
@@ -507,7 +507,7 @@ def test_connection_error_keeps_its_type(client, sleeps):
 
 @responses.activate
 def test_server_error(client):
-    """A 404 answer is a CSOHTTPError with the body's text."""
+    """This function checks that a 404 answer is a CSOHTTPError with the body's text."""
     responses.get(BASE, status=404, body="NotFound")
     with pytest.raises(CSOHTTPError, match=r"\[404\]: NotFound"):
         client.search("cpi")
@@ -522,7 +522,7 @@ def test_server_error(client):
 )
 @responses.activate
 def test_web_page_is_blocked(client, body, content_type):
-    """A web page instead of JSON (a bot challenge) raises BlockedError."""
+    """This function checks that a web page instead of JSON (a bot challenge) raises BlockedError."""
     responses.get(BASE, status=403, body=body, content_type=content_type)
     with pytest.raises(BlockedError, match="does not get past it"):
         client.search("cpi")
@@ -530,7 +530,7 @@ def test_web_page_is_blocked(client, body, content_type):
 
 @responses.activate
 def test_not_json(client):
-    """A success body that is not JSON is a ValueError."""
+    """This function checks that a success body that is not JSON is a ValueError."""
     responses.get(
         BASE, status=200, body="InternalServerError", content_type="application/json"
     )
@@ -540,7 +540,7 @@ def test_not_json(client):
 
 @responses.activate
 def test_not_an_object(client):
-    """A JSON body that is not a JSON-RPC object is a ValueError."""
+    """This function checks that a JSON body that is not a JSON-RPC object is a ValueError."""
     responses.get(BASE, status=200, json=[1, 2])
     with pytest.raises(ValueError, match="not a JSON-RPC object"):
         client.search("cpi")

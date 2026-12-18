@@ -1,29 +1,35 @@
-"""Tests for the ``cso`` command line (python-fire), driven through ``main``."""
+"""This module tests the ``cso`` command line (python-fire), driven through ``main``."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import io
-import logging
-import sys
+import io  # For reading CSV output from text
+import logging  # For the CLI's log handlers
+import sys  # For the standard streams
 
-import pandas as pd
-import pytest
-import responses
+import pandas as pd  # For parsing CSV output
+import pytest  # For raises checks and parametrized cases
+import responses  # For mocking the service's answers
 
-from cso.cli import _filters, _utf8_pipes, _whole, cli, main
+from cso.cli import (
+    _filters,  # For the ``--filters`` reader under test
+    _utf8_pipes,  # For the UTF-8 stream switch under test
+    _whole,  # For the whole-number check under test
+    cli,  # For the console script under test
+    main,  # For driving the CLI
+)
 from tests.conftest import (
-    COLLECTION,
-    DATASET,
-    METADATA,
-    SEARCH,
-    add_cpi,
-    add_rpc,
-    body_of,
+    COLLECTION,  # For the collection method name
+    DATASET,  # For the data method name
+    METADATA,  # For the metadata method name
+    SEARCH,  # For the search method name
+    add_cpi,  # For registering the CPI answers
+    add_rpc,  # For registering recorded answers
+    body_of,  # For reading the JSON-RPC body sent
 )
 
 
 def test_filters_text_and_dict():
-    """Both spellings of ``--filters`` are read."""
+    """This function checks that both spellings of ``--filters`` are read."""
     assert _filters("statistic=CPM01C07;commodity_group=-,01;") == {
         "statistic": "CPM01C07",
         "commodity_group": "-,01",
@@ -37,14 +43,14 @@ def test_filters_text_and_dict():
 
 @pytest.mark.parametrize("bad", ["7", 7.5, True])
 def test_whole_numbers(bad):
-    """Only a whole number is accepted."""
+    """This function checks that only a whole number is accepted."""
     with pytest.raises(ValueError, match="--last must be a whole number"):
         _whole(bad, "last")
 
 
 @responses.activate
 def test_search(capsys):
-    """``cso search`` joins the words and prints CSV."""
+    """This function checks that ``cso search`` joins the words and prints CSV."""
     add_rpc(SEARCH, "search_cpi")
     out = main(["search", "consumer", "price", "index"])
     frame = pd.read_csv(io.StringIO(out))
@@ -58,7 +64,7 @@ def test_search(capsys):
 
 @responses.activate
 def test_recent():
-    """``cso recent --since`` sends the date."""
+    """This function checks that ``cso recent --since`` sends the date."""
     add_rpc(COLLECTION, "collection_recent")
     out = main(["recent", "--since", "2026-12-11"])
     assert len(pd.read_csv(io.StringIO(out))) == 3
@@ -67,7 +73,7 @@ def test_recent():
 
 @responses.activate
 def test_metadata():
-    """``cso metadata`` summarises the table."""
+    """This function checks that ``cso metadata`` summarises the table."""
     add_rpc(METADATA, "metadata_cpm01")
     out = main(["metadata", "CPM01"])
     assert out["frequency"] == "monthly"
@@ -81,7 +87,7 @@ def test_metadata():
 
 @responses.activate
 def test_metadata_without_time():
-    """A table without time or release time still summarises."""
+    """This function checks that a table without time or release time still summarises."""
     add_rpc(
         METADATA,
         {
@@ -101,7 +107,7 @@ def test_metadata_without_time():
 
 @responses.activate
 def test_dimensions():
-    """``cso dimensions`` lists the categories."""
+    """This function checks that ``cso dimensions`` lists the categories."""
     add_rpc(METADATA, "metadata_cpm01")
     frame = pd.read_csv(io.StringIO(main(["dimensions", "CPM01"])), dtype=str)
     assert len(frame) == 45
@@ -109,7 +115,7 @@ def test_dimensions():
 
 @responses.activate
 def test_data_with_text_filters():
-    """``--filters`` text, ``--last`` and a bare ``--wide`` before the table."""
+    """This function checks that ``--filters`` text, ``--last`` and a bare ``--wide`` before the table all work."""
     add_cpi()
     out = main(
         [
@@ -130,7 +136,7 @@ def test_data_with_text_filters():
 
 @responses.activate
 def test_data_with_dict_filters_keeps_codes():
-    """A dict filter keeps a leading-zero code such as 01 as text."""
+    """This function checks that a dict filter keeps a leading-zero code such as 01 as text."""
     add_cpi()
     out = main(
         [
@@ -151,7 +157,7 @@ def test_data_with_dict_filters_keeps_codes():
 
 @responses.activate
 def test_writers(tmp_path):
-    """``to-csv``, ``to-excel`` and ``to-parquet`` write files and report."""
+    """This function checks that ``to-csv``, ``to-excel`` and ``to-parquet`` write files and report."""
     add_rpc(DATASET, "dataset_msa03")
     csv, xlsx, parquet = (tmp_path / f"msa.{ext}" for ext in ("csv", "xlsx", "parquet"))
     assert main(["to-csv", str(csv), "MSA03"]) == f"Wrote 240 rows to {csv}"
@@ -164,7 +170,7 @@ def test_writers(tmp_path):
 
 @responses.activate
 def test_update_csv_and_new_observations(tmp_path):
-    """``update-csv`` then ``new-observations`` on the same file."""
+    """This function checks that ``update-csv`` then ``new-observations`` work on the same file."""
     add_cpi()
     path = tmp_path / "cpi.csv"
     assert (
@@ -182,7 +188,7 @@ def test_update_csv_and_new_observations(tmp_path):
 
 @responses.activate
 def test_cache_dir_flag(tmp_path):
-    """``--cache-dir`` stores answers; ``--no-cache`` turns it off."""
+    """This function checks that ``--cache-dir`` stores answers; ``--no-cache`` turns it off."""
     add_rpc(SEARCH, "search_cpi")
     cache = tmp_path / "cache"
     main(["--cache-dir", str(cache), "search", "cpi"])
@@ -194,7 +200,7 @@ def test_cache_dir_flag(tmp_path):
 
 @responses.activate
 def test_unknown_table_is_a_clean_error(capsys):
-    """An unknown table prints one ``Error:`` line and exits 1."""
+    """This function checks that an unknown table prints one ``Error:`` line and exits 1."""
     add_rpc(METADATA, "result_null")
     with pytest.raises(SystemExit) as info:
         main(["metadata", "NOPE99"])
@@ -203,7 +209,7 @@ def test_unknown_table_is_a_clean_error(capsys):
 
 
 def test_bad_language_is_a_clean_error(capsys):
-    """An unknown language is reported, not a traceback."""
+    """This function checks that an unknown language is reported, not a traceback."""
     with pytest.raises(SystemExit):
         main(["--lang", "fr", "search", "cpi"])
     assert "lang must be one of en, ga" in capsys.readouterr().err
@@ -211,7 +217,7 @@ def test_bad_language_is_a_clean_error(capsys):
 
 @responses.activate
 def test_log_file_gets_debug_lines(tmp_path):
-    """``--log-file`` keeps a full DEBUG log, including the request."""
+    """This function checks that ``--log-file`` keeps a full DEBUG log, including the request."""
     add_rpc(SEARCH, "search_cpi")
     log_file = tmp_path / "cso.log"
     main(["--log-file", str(log_file), "search", "cpi"])
@@ -224,7 +230,7 @@ def test_log_file_gets_debug_lines(tmp_path):
 
 @responses.activate
 def test_console_entry_point_returns_none(monkeypatch, capsys):
-    """``cli()`` prints once and returns ``None``, so the script exits 0."""
+    """This function checks that ``cli()`` prints once and returns ``None``, so the script exits 0."""
     add_rpc(SEARCH, "search_cpi")
     monkeypatch.setattr("sys.argv", ["cso", "search", "cpi"])
     assert cli() is None
@@ -234,7 +240,7 @@ def test_console_entry_point_returns_none(monkeypatch, capsys):
 
 
 def test_pipes_are_utf8(monkeypatch, tmp_path):
-    """Redirected stdout and stderr are switched to UTF-8; a console is not."""
+    """This function checks that redirected stdout and stderr are switched to UTF-8; a console is not."""
     files = [(tmp_path / name).open("w", encoding="cp1252") for name in ("out", "err")]
     monkeypatch.setattr(sys, "__stdout__", files[0])
     monkeypatch.setattr(sys, "__stderr__", files[1])
@@ -255,7 +261,7 @@ def test_pipes_are_utf8(monkeypatch, tmp_path):
 
 
 def test_module_entry_point_runs_cli():
-    """``python -m cso`` runs the same ``cli`` as the console script."""
-    import cso.__main__ as module_main
+    """This function checks that ``python -m cso`` runs the same ``cli`` as the console script."""
+    import cso.__main__ as module_main  # For the ``python -m cso`` module
 
     assert module_main.cli is cli

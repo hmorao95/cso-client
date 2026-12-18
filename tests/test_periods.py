@@ -1,11 +1,11 @@
-"""Tests for the PxStat time codes."""
+"""This module tests the PxStat time codes."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import pandas as pd
-import pytest
+import pandas as pd  # For expected timestamps
+import pytest  # For parametrized cases
 
-from cso.periods import frequency_of, period_date
+from cso.periods import frequency_of, period_date  # For the helpers under test
 
 
 @pytest.mark.parametrize(
@@ -26,13 +26,13 @@ from cso.periods import frequency_of, period_date
     ],
 )
 def test_known_codes(code, expected):
-    """Each code shape is dated by its period's first day."""
+    """This function checks that each code shape is dated by its period's first day."""
     assert period_date(code) == pd.Timestamp(expected)
 
 
 @pytest.mark.parametrize("code", ["202613", "2026W54", "Census 2022", "", "20261332"])
 def test_unknown_codes_are_none(code):
-    """An unknown shape or an impossible date gives None."""
+    """This function checks that an unknown shape or an impossible date gives None."""
     assert period_date(code) is None
 
 
@@ -46,5 +46,5 @@ def test_unknown_codes_are_none(code):
     ],
 )
 def test_frequency_of(dim, expected):
-    """The code inside TLIST(...) is the frequency."""
+    """This function checks that the code inside TLIST(...) is the frequency."""
     assert frequency_of(dim) == expected

@@ -1,1 +1,1 @@
-"""Tests for the cso package."""
+"""This module tests the cso package."""

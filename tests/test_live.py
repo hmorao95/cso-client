@@ -1,20 +1,21 @@
-"""One optional smoke test against the live CSO API.
+"""
+This module holds one optional smoke test against the live CSO API.
 
 Deselected by default; run it with ``uv run pytest -m live --no-cov``. It
 sends three requests (search, metadata, a small slice), spaced by the client's
 throttle, so it takes about 20 seconds.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import pytest
+import pytest  # For test fixtures and checks
 
-from cso import CSOClient
+from cso import CSOClient  # For the client under test
 
 
 @pytest.mark.live
 def test_live_cpi_slice():
-    """Search, metadata and a 12-month slice of the CPI come back sensibly."""
+    """This function checks that search, metadata and a 12-month slice of the CPI come back sensibly."""
     # wrapkit's sleep fixture leaves tests marked ``live`` alone: the throttle
     # really sleeps here.
     with CSOClient() as client:

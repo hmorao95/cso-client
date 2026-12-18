@@ -1,4 +1,5 @@
-"""Shared pytest fixtures for the cso test-suite.
+"""
+This module provides shared pytest fixtures for the cso test-suite.
 
 The JSON files in ``tests/fixtures`` are real answers of the CSO's PxStat
 JSON-RPC API, recorded on 2026-12-11, trimmed and stored compactly (see
@@ -6,23 +7,23 @@ JSON-RPC API, recorded on 2026-12-11, trimmed and stored compactly (see
 method (and table) named in the request's ``data`` parameter.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import copy
-import json
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qs, urlsplit
+import copy  # For fresh copies of recorded answers
+import json  # For the fixtures and JSON-RPC bodies
+from pathlib import Path  # For the fixtures folder and home directory
+from typing import TYPE_CHECKING, Any  # For type-only imports and untyped JSON
+from urllib.parse import parse_qs, urlsplit  # For reading a request's query string
 
-import pytest
-import responses
-from wrapkit.testing import cli_logger_fixture
+import pytest  # For fixtures
+import responses  # For registering recorded answers
+from wrapkit.testing import cli_logger_fixture  # For resetting the CLI logger
 
-from cso import CSOClient
-from cso.cli import _CLI_HANDLER_FLAG
+from cso import CSOClient  # For the client fixture
+from cso.cli import _CLI_HANDLER_FLAG  # For marking the CLI's log handlers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator  # For the matcher and fixture hints
 
 # wrapkit's fixtures: fake sleeps, fresh throttles, an isolated home folder.
 pytest_plugins = ["wrapkit.testing"]
@@ -45,7 +46,8 @@ _CACHE: dict[str, Any] = {}
 
 
 def load(name: str) -> Any:
-    """Return a fresh copy of a recorded answer.
+    """
+    This function returns a fresh copy of a recorded answer.
 
     Args:
         name: The fixture's file name without ``.json``.
@@ -59,7 +61,8 @@ def load(name: str) -> Any:
 
 
 def body_of(request: Any) -> dict[str, Any]:
-    """Decode the JSON-RPC body a request carried in its ``data`` parameter.
+    """
+    This function decodes the JSON-RPC body a request carried in its ``data`` parameter.
 
     Args:
         request: A prepared request (``responses.calls[i].request``).
@@ -73,7 +76,8 @@ def body_of(request: Any) -> dict[str, Any]:
 
 
 def _matcher(method: str, matrix: str | None) -> Callable[[Any], tuple[bool, str]]:
-    """Match a JSON-RPC GET by its method (and table).
+    """
+    This function matches a JSON-RPC GET by its method (and table).
 
     Args:
         method: The JSON-RPC method.
@@ -107,7 +111,8 @@ def add_rpc(
     status: int = 200,
     headers: dict[str, str] | None = None,
 ) -> None:
-    """Register a JSON-RPC answer, as the real service sends it.
+    """
+    This function registers a JSON-RPC answer, as the real service sends it.
 
     Args:
         method: The JSON-RPC method the route answers.
@@ -129,21 +134,22 @@ def add_rpc(
 
 
 def add_cpi() -> None:
-    """Register the CPI metadata and slice (``CPM01``)."""
+    """This function registers the CPI metadata and slice (``CPM01``)."""
     add_rpc(METADATA, "metadata_cpm01", matrix="CPM01")
     add_rpc(DATASET, "dataset_cpm01_slice", matrix="CPM01")
 
 
 @pytest.fixture
 def client() -> Iterator[CSOClient]:
-    """Return a client without an on-disk cache."""
+    """This function returns a client without an on-disk cache."""
     with CSOClient(cache_dir=None) as instance:
         yield instance
 
 
 @pytest.fixture(autouse=True)
 def _home(isolated_home: Path) -> None:
-    """Point the home directory at a temporary folder.
+    """
+    This function points the home directory at a temporary folder.
 
     ``DEFAULT_CACHE_DIR`` means ``~/.cache/cso``; a test that opts in to it
     must not touch the real home directory.
@@ -156,7 +162,8 @@ _reset_package_logger = cli_logger_fixture("cso", _CLI_HANDLER_FLAG)
 
 @pytest.fixture(autouse=True)
 def sleeps(wrapkit_fresh_throttles: None, wrapkit_sleeps: list[float]) -> list[float]:
-    """Record wrapkit's throttle and retry sleeps instead of sleeping.
+    """
+    This function records wrapkit's throttle and retry sleeps instead of sleeping.
 
     The throttle's request history is shared per key across clients, so it
     is also cleared, letting each test start with a fresh budget.

@@ -1,19 +1,20 @@
-"""Typed data models for the CSO PxStat API.
+"""
+This module provides typed data models for the CSO PxStat API.
 
 These are thin, immutable views over the JSON the service returns. Each model
 keeps the raw payload in ``raw`` so callers can reach fields that are not
 surfaced as attributes.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
-from dataclasses import dataclass, field
-from typing import Any
+import datetime as dt  # For release timestamps
+from dataclasses import dataclass, field  # For the model classes and their defaults
+from typing import Any  # For the raw, untyped JSON
 
-from wrapkit.frames import snake
+from wrapkit.frames import snake  # For snake_case column names
 
-from cso.periods import FREQUENCIES, frequency_of
+from cso.periods import FREQUENCIES, frequency_of  # For frequency codes and names
 
 #: Columns of the tidy frame that a classification's column name must not take.
 RESERVED_COLUMNS = frozenset(
@@ -30,7 +31,8 @@ RESERVED_COLUMNS = frozenset(
 
 
 def api_datetime(value: object) -> dt.datetime | None:
-    """Read a service timestamp such as ``2026-12-10T11:00:00.000Z``.
+    """
+    This function reads a service timestamp such as ``2026-12-10T11:00:00.000Z``.
 
     Args:
         value: The timestamp text (or ``None``).
@@ -48,7 +50,8 @@ def api_datetime(value: object) -> dt.datetime | None:
 
 
 def _role_of(dim_id: str, roles: dict[str, list[str]]) -> str:
-    """Classify a dimension as ``time``, ``metric`` or ``classification``.
+    """
+    This function classifies a dimension as ``time``, ``metric`` or ``classification``.
 
     Args:
         dim_id: The dimension id.
@@ -67,7 +70,7 @@ def _role_of(dim_id: str, roles: dict[str, list[str]]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Dimension:
-    """One dimension of a table: its categories, in the table's order."""
+    """This class holds one dimension of a table: its categories, in the table's order."""
 
     id: str
     label: str
@@ -79,7 +82,8 @@ class Dimension:
     decimals: dict[str, int] = field(default_factory=dict)
 
     def label_of(self, code: str) -> str:
-        """Return a category's label (the code itself when it has none).
+        """
+        This method returns a category's label (the code itself when it has none).
 
         Args:
             code: A category code.
@@ -91,7 +95,8 @@ class Dimension:
 
 
 def _dimension(dim_id: str, body: dict[str, Any], role: str, column: str) -> Dimension:
-    """Build a :class:`Dimension` from one JSON-stat ``dimension`` entry.
+    """
+    This function builds a :class:`Dimension` from one JSON-stat ``dimension`` entry.
 
     Args:
         dim_id: The dimension id.
@@ -130,7 +135,8 @@ def _dimension(dim_id: str, body: dict[str, Any], role: str, column: str) -> Dim
 
 
 def _columns(ids: list[str], body: dict[str, Any], roles: dict[str, Any]) -> list[str]:
-    """Name each dimension's tidy column.
+    """
+    This function names each dimension's tidy column.
 
     The metric is ``statistic`` and time is ``period``; a classification takes
     its label in snake case (``Commodity Group`` is ``commodity_group``), or
@@ -163,7 +169,8 @@ def _columns(ids: list[str], body: dict[str, Any], roles: dict[str, Any]) -> lis
 
 
 def dimensions_of(dataset: dict[str, Any]) -> tuple[Dimension, ...]:
-    """Read the dimensions of a JSON-stat 2.0 dataset, in its ``id`` order.
+    """
+    This function reads the dimensions of a JSON-stat 2.0 dataset, in its ``id`` order.
 
     Args:
         dataset: The decoded dataset.
@@ -183,7 +190,7 @@ def dimensions_of(dataset: dict[str, Any]) -> tuple[Dimension, ...]:
 
 @dataclass(frozen=True, slots=True)
 class TableInfo:
-    """A table's metadata (``ReadMetadata``): dimensions, units, release."""
+    """This class holds a table's metadata (``ReadMetadata``): dimensions, units, release."""
 
     code: str
     label: str
@@ -203,7 +210,8 @@ class TableInfo:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TableInfo:
-        """Build a :class:`TableInfo` from a JSON-stat 2.0 dataset.
+        """
+        This method builds a :class:`TableInfo` from a JSON-stat 2.0 dataset.
 
         Args:
             data: The ``result`` of ``ReadMetadata`` or ``ReadDataset``.
@@ -236,7 +244,8 @@ class TableInfo:
         )
 
     def dimension(self, key: str) -> Dimension:
-        """Find a dimension by its id, label or tidy column name.
+        """
+        This method finds a dimension by its id, label or tidy column name.
 
         The match ignores case, so ``"STATISTIC"``, ``"statistic"``,
         ``"C01779V03424"``, ``"Commodity Group"`` and ``"commodity_group"``
@@ -263,36 +272,36 @@ class TableInfo:
 
     @property
     def time(self) -> Dimension | None:
-        """The time dimension, or ``None`` if the table has none."""
+        """This method returns the time dimension, or ``None`` if the table has none."""
         return next((d for d in self.dimensions if d.role == "time"), None)
 
     @property
     def statistic(self) -> Dimension | None:
-        """The statistic (metric) dimension, or ``None`` if there is none."""
+        """This method returns the statistic (metric) dimension, or ``None`` if there is none."""
         return next((d for d in self.dimensions if d.role == "metric"), None)
 
     @property
     def classifications(self) -> tuple[Dimension, ...]:
-        """The other dimensions (geography, commodity group, sex, ...)."""
+        """This method returns the other dimensions (geography, commodity group, sex, ...)."""
         return tuple(d for d in self.dimensions if d.role == "classification")
 
     @property
     def frequency(self) -> str:
-        """The frequency in words (``"monthly"``), or ``""`` without time."""
+        """This method returns the frequency in words (``"monthly"``), or ``""`` without time."""
         time = self.time
         code = frequency_of(time.id) if time else None
         return FREQUENCIES.get(code, code) if code else ""
 
     @property
     def periods(self) -> tuple[str, ...]:
-        """The time codes the table covers, in its order (oldest first)."""
+        """This method returns the time codes the table covers, in its order (oldest first)."""
         time = self.time
         return time.codes if time else ()
 
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
-    """One table found by the search (``Navigation_API.Search``)."""
+    """This class holds one table found by the search (``Navigation_API.Search``)."""
 
     code: str
     title: str
@@ -312,7 +321,8 @@ class SearchResult:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SearchResult:
-        """Build a :class:`SearchResult` from one search hit.
+        """
+        This method builds a :class:`SearchResult` from one search hit.
 
         Args:
             data: One object of the search answer.
@@ -347,7 +357,7 @@ class SearchResult:
 
 @dataclass(frozen=True, slots=True)
 class RecentTable:
-    """A table released or revised since a date (``ReadCollection``)."""
+    """This class describes a table released or revised since a date (``ReadCollection``)."""
 
     code: str
     label: str
@@ -362,7 +372,8 @@ class RecentTable:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecentTable:
-        """Build a :class:`RecentTable` from one collection item.
+        """
+        This method builds a :class:`RecentTable` from one collection item.
 
         Args:
             data: One ``link.item`` entry of the collection.

@@ -1,4 +1,5 @@
-"""Command-line interface for the :mod:`cso` package, powered by python-fire.
+"""
+This module provides the command-line interface for the :mod:`cso` package, powered by python-fire.
 
 `Fire <https://github.com/google/python-fire>`_ turns the :class:`CSOCLI`
 class into a CLI: each public method becomes a subcommand and its parameters
@@ -33,21 +34,29 @@ Examples:
         cso --lang ga metadata CPM01 --log-level info --log-file cso.log
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import io
-import sys
-from typing import TYPE_CHECKING, Any
+import io  # For spotting redirected text streams
+import sys  # For the standard output and error streams
+from typing import TYPE_CHECKING, Any  # For type-only imports and Fire's untyped values
 
-import requests
-from wrapkit.cli import as_text, literal_keeping_codes, run, set_parse_fns
-from wrapkit.log import configure_logging, package_logger
+import requests  # For the request errors the CLI reports
+from wrapkit.cli import (
+    as_text,  # For reading Fire's values as text
+    literal_keeping_codes,  # For parsing ``--filters`` with leading zeros kept
+    run,  # For running the Fire CLI
+    set_parse_fns,  # For hooking the ``--filters`` parser into Fire
+)
+from wrapkit.log import configure_logging, package_logger  # For the CLI's logging
 
-from cso.client import DEFAULT_LOOKBACK_DAYS, CSOClient
-from cso.exceptions import CSOError
+from cso.client import (
+    DEFAULT_LOOKBACK_DAYS,  # For update-csv's default look-back
+    CSOClient,  # For the client each command drives
+)
+from cso.exceptions import CSOError  # For the errors reported as one line
 
 if TYPE_CHECKING:
-    from wrapkit.cache import CacheDir
+    from wrapkit.cache import CacheDir  # For the cache directory type hint
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
 _log = package_logger("cso")
@@ -64,7 +73,8 @@ _DATE_FORMAT = "%Y-%m-%d"
 
 
 def _filters(value: Any) -> dict[str, Any] | None:
-    """Read the ``--filters`` flag.
+    """
+    This function reads the ``--filters`` flag.
 
     Two spellings work: a dict, as Fire reads ``{statistic: CPM01C07}``, and
     a text ``"statistic=CPM01C07;commodity_group=-,01"`` (dimensions joined by
@@ -99,7 +109,8 @@ def _filters(value: Any) -> dict[str, Any] | None:
 
 
 def _whole(value: Any, flag: str) -> int:
-    """Validate a flag that takes a whole number.
+    """
+    This function validates a flag that takes a whole number.
 
     Args:
         value: What Fire parsed (an int, or text it could not read as one).
@@ -118,7 +129,7 @@ def _whole(value: Any, flag: str) -> int:
 
 
 class CSOCLI:
-    """Query the Central Statistics Office (CSO) Ireland PxStat API."""
+    """This class queries the Central Statistics Office (CSO) Ireland PxStat API."""
 
     def __init__(
         self,
@@ -129,7 +140,8 @@ class CSOCLI:
         cache_dir: str | None = None,
         no_cache: bool = False,
     ) -> None:
-        """Capture options shared by every subcommand and set up logging.
+        """
+        This method captures options shared by every subcommand and sets up logging.
 
         Args:
             lang: Language of labels and metadata (``en`` or ``ga``).
@@ -153,7 +165,8 @@ class CSOCLI:
         self._no_cache = no_cache
 
     def _client(self) -> CSOClient:
-        """Build a client configured with the shared options.
+        """
+        This method builds a client configured with the shared options.
 
         Returns:
             A new :class:`CSOClient`.
@@ -168,7 +181,8 @@ class CSOCLI:
         )
 
     def search(self, *words: str) -> str:
-        """Search the tables by keyword and list them as CSV text.
+        """
+        This method searches the tables by keyword and lists them as CSV text.
 
         Args:
             *words: Words to look for.
@@ -182,7 +196,8 @@ class CSOCLI:
         return frame.to_csv(index=False)
 
     def recent(self, since: str | None = None) -> str:
-        """List the tables released or revised since a date, as CSV text.
+        """
+        This method lists the tables released or revised since a date, as CSV text.
 
         Args:
             since: The first day (``2026-12-01``); default the last seven days.
@@ -196,7 +211,8 @@ class CSOCLI:
         return frame.to_csv(index=False)
 
     def metadata(self, table: str) -> dict[str, Any]:
-        """Show a table's metadata.
+        """
+        This method shows a table's metadata.
 
         Args:
             table: The table code.
@@ -224,7 +240,8 @@ class CSOCLI:
         }
 
     def dimensions(self, table: str) -> str:
-        """List every category of every dimension of a table, as CSV text.
+        """
+        This method lists every category of every dimension of a table, as CSV text.
 
         Args:
             table: The table code.
@@ -247,7 +264,8 @@ class CSOCLI:
         wide: bool = False,
         codes: bool = False,
     ) -> str:
-        """Fetch a table (or a slice) and return it as CSV text (stdout).
+        """
+        This method fetches a table (or a slice) and returns it as CSV text (stdout).
 
         Args:
             table: The table code.
@@ -284,7 +302,8 @@ class CSOCLI:
         last: int | None = None,
         wide: bool = False,
     ) -> str:
-        """Write a table (or a slice) to a CSV file (``cso to-csv PATH TABLE``).
+        """
+        This method writes a table (or a slice) to a CSV file (``cso to-csv PATH TABLE``).
 
         Args:
             output: Destination CSV path.
@@ -320,7 +339,8 @@ class CSOCLI:
         last: int | None = None,
         wide: bool = False,
     ) -> str:
-        """Write a table (or a slice) to an Excel workbook.
+        """
+        This method writes a table (or a slice) to an Excel workbook.
 
         Args:
             output: Destination ``.xlsx`` path.
@@ -356,7 +376,8 @@ class CSOCLI:
         last: int | None = None,
         wide: bool = False,
     ) -> str:
-        """Write a table (or a slice) to a Parquet file.
+        """
+        This method writes a table (or a slice) to a Parquet file.
 
         Args:
             output: Destination ``.parquet`` path.
@@ -390,7 +411,8 @@ class CSOCLI:
         lookback_days: int = DEFAULT_LOOKBACK_DAYS,
         force: bool = False,
     ) -> str:
-        """Incrementally update a tidy CSV of one table in place.
+        """
+        This method incrementally updates a tidy CSV of one table in place.
 
         Args:
             path: The CSV to create or extend.
@@ -417,7 +439,8 @@ class CSOCLI:
     def new_observations(
         self, existing: str, table: str | None = None, filters: Any = None
     ) -> str:
-        """Print (as CSV) only the observations newer than those in a CSV.
+        """
+        This method prints (as CSV) only the observations newer than those in a CSV.
 
         Args:
             existing: A CSV previously written by this library.
@@ -435,7 +458,8 @@ class CSOCLI:
 
 
 def _filters_arg(text: str) -> object:
-    """Parse the raw ``--filters`` text as Fire would, keeping codes as text.
+    """
+    This function parses the raw ``--filters`` text as Fire would, keeping codes as text.
 
     A dict (``{commodity_group: [01]}``) is parsed with leading-zero codes
     such as ``01`` kept as text; the ``dimension=codes;...`` spelling is
@@ -457,7 +481,8 @@ set_parse_fns(CSOCLI, {"filters": _filters_arg})
 
 
 def main(argv: list[str] | None = None) -> Any:
-    """Entry point for the ``cso`` console script.
+    """
+    This function is the entry point for the ``cso`` console script.
 
     Args:
         argv: Optional argument list; defaults to ``sys.argv`` when ``None``.
@@ -482,7 +507,8 @@ def main(argv: list[str] | None = None) -> Any:
 
 
 def _utf8_pipes() -> None:
-    """Write UTF-8 to stdout and stderr when they are pipes or files.
+    """
+    This function writes UTF-8 to stdout and stderr when they are pipes or files.
 
     On Windows, Python writes to a pipe or a file in the ANSI code page
     (cp1252), so Irish text (and the euro sign) piped to another program or
@@ -497,7 +523,8 @@ def _utf8_pipes() -> None:
 
 
 def cli() -> None:
-    """Run the ``cso`` console script (and ``python -m cso``).
+    """
+    This function runs the ``cso`` console script (and ``python -m cso``).
 
     The console-script wrapper passes the entry point's return value to
     ``sys.exit``, which would print a command's output a second time, to

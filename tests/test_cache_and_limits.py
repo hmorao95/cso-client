@@ -1,18 +1,28 @@
-"""Tests for the on-disk cache and the request limits."""
+"""This module tests the on-disk cache and the request limits."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from pathlib import Path
+from pathlib import Path  # For the home cache folder
 
-import pytest
-import responses
-from wrapkit.cache import DEFAULT_CACHE_DIR
-from wrapkit.http import RateLimitError, Throttle
+import pytest  # For raises checks and approximate numbers
+import responses  # For mocking the service's answers
+from wrapkit.cache import DEFAULT_CACHE_DIR  # For opting in to the default cache
+from wrapkit.http import RateLimitError, Throttle  # For the limit error and throttles
 
-from cso import CSOClient, CSORPCError
-from cso.cli import main
-from cso.client import CUBE_RATE_LIMIT, DEFAULT_CACHE_TTL, RATE_LIMIT
-from tests.conftest import BASE, DATASET, METADATA, SEARCH, add_rpc
+from cso import CSOClient, CSORPCError  # For the client and its RPC error
+from cso.cli import main  # For driving the CLI
+from cso.client import (
+    CUBE_RATE_LIMIT,  # For the data endpoint's limit
+    DEFAULT_CACHE_TTL,  # For the cache lifetime
+    RATE_LIMIT,  # For the general request limit
+)
+from tests.conftest import (
+    BASE,  # For the service URL
+    DATASET,  # For the data method name
+    METADATA,  # For the metadata method name
+    SEARCH,  # For the search method name
+    add_rpc,  # For registering recorded answers
+)
 
 # --------------------------------------------------------------------------- #
 # Cache
@@ -21,7 +31,7 @@ from tests.conftest import BASE, DATASET, METADATA, SEARCH, add_rpc
 
 @responses.activate
 def test_no_cache_by_default():
-    """By default nothing is cached: every call asks the service."""
+    """This function checks that by default nothing is cached: every call asks the service."""
     add_rpc(SEARCH, "search_cpi")
     client = CSOClient()
     client.search("cpi")
@@ -32,7 +42,7 @@ def test_no_cache_by_default():
 
 @responses.activate
 def test_cache_serves_repeat_requests(tmp_path, sleeps):
-    """A repeated request is answered from disk, without waiting or a call."""
+    """This function checks that a repeated request is answered from disk, without waiting or a call."""
     add_rpc(SEARCH, "search_cpi")
     client = CSOClient(cache_dir=tmp_path / "cache")
     assert client.search("cpi") == client.search("cpi")
@@ -43,7 +53,7 @@ def test_cache_serves_repeat_requests(tmp_path, sleeps):
 
 @responses.activate
 def test_default_cache_dir_is_under_home():
-    """``DEFAULT_CACHE_DIR`` opts in to ``~/.cache/cso``."""
+    """This function checks that ``DEFAULT_CACHE_DIR`` opts in to ``~/.cache/cso``."""
     add_rpc(SEARCH, "search_cpi")
     CSOClient(cache_dir=DEFAULT_CACHE_DIR).search("cpi")
     assert list((Path.home() / ".cache" / "cso").glob("*.json"))
@@ -51,7 +61,7 @@ def test_default_cache_dir_is_under_home():
 
 @responses.activate
 def test_not_found_is_not_cached(tmp_path):
-    """A null result (unknown table) is not stored."""
+    """This function checks that a null result (unknown table) is not stored."""
     add_rpc(METADATA, "result_null")
     client = CSOClient(cache_dir=tmp_path)
     for _ in range(2):
@@ -63,7 +73,7 @@ def test_not_found_is_not_cached(tmp_path):
 
 @responses.activate
 def test_failed_answers_are_not_cached(tmp_path):
-    """An RPC error or a body that is not JSON is not stored."""
+    """This function checks that an RPC error or a body that is not JSON is not stored."""
     add_rpc(SEARCH, "error_method")
     responses.get(BASE, status=200, body="oops", content_type="application/json")
     client = CSOClient(cache_dir=tmp_path)
@@ -76,7 +86,7 @@ def test_failed_answers_are_not_cached(tmp_path):
 
 @responses.activate
 def test_language_is_part_of_the_cache_key(tmp_path):
-    """English and Irish answers are cached apart."""
+    """This function checks that English and Irish answers are cached apart."""
     add_rpc(SEARCH, "search_cpi")
     CSOClient(cache_dir=tmp_path).search("cpi")
     CSOClient(cache_dir=tmp_path, lang="ga").search("cpi")
@@ -84,7 +94,7 @@ def test_language_is_part_of_the_cache_key(tmp_path):
 
 
 def test_default_ttl_is_six_hours():
-    """Answers stay fresh for six hours by default."""
+    """This function checks that answers stay fresh for six hours by default."""
     assert DEFAULT_CACHE_TTL == 6 * 3600
 
 
@@ -94,7 +104,7 @@ def test_default_ttl_is_six_hours():
 
 
 def test_limits():
-    """Data calls every 20 s (PxStat's throttle); others one per second."""
+    """This function checks that data calls come every 20 s (PxStat's throttle) and others one per second."""
     assert CUBE_RATE_LIMIT.interval == pytest.approx(20.0)
     assert "10 anonymous" in CUBE_RATE_LIMIT.source
     assert RATE_LIMIT.interval == pytest.approx(1.0)
@@ -103,14 +113,14 @@ def test_limits():
 
 @pytest.mark.parametrize("rate", [None, 0])
 def test_default_rate_is_the_limit(rate):
-    """``None`` and ``0`` mean the limits' rates."""
+    """This function checks that ``None`` and ``0`` mean the limits' rates."""
     client = CSOClient(requests_per_second=rate)
     assert client._throttle.interval == pytest.approx(1.0)
     assert client._endpoint_throttle("cube").interval == pytest.approx(20.0)
 
 
 def test_slower_rate_is_allowed():
-    """A rate slower than one per 20 s slows the data calls too."""
+    """This function checks that a rate slower than one per 20 s slows the data calls too."""
     client = CSOClient(requests_per_second=0.5)
     assert client._throttle.interval == pytest.approx(2.0)
     assert client._endpoint_throttle("cube").interval == pytest.approx(20.0)
@@ -120,7 +130,7 @@ def test_slower_rate_is_allowed():
 
 
 def test_cube_budget_keeps_its_key():
-    """Data calls share ``ws.cso.ie/cube``, apart from ``ws.cso.ie``."""
+    """This function checks that data calls share ``ws.cso.ie/cube``, apart from ``ws.cso.ie``."""
     client = CSOClient()
     cube = client._endpoint_throttle("cube")
     assert cube is client._endpoint_throttle("cube")  # built once
@@ -137,7 +147,7 @@ def test_cube_budget_keeps_its_key():
 
 @responses.activate
 def test_data_calls_wait_on_the_cube_budget_across_clients(sleeps):
-    """A second client's data call waits out the first client's 20 s gap."""
+    """This function checks that a second client's data call waits out the first client's 20 s gap."""
     add_rpc(METADATA, "metadata_cpm01")
     CSOClient().metadata("CPM01")
     CSOClient().metadata("CPM01")
@@ -146,14 +156,14 @@ def test_data_calls_wait_on_the_cube_budget_across_clients(sleeps):
 
 
 def test_faster_rate_raises():
-    """Asking for more than the limit fails at construction."""
+    """This function checks that asking for more than the limit fails at construction."""
     with pytest.raises(RateLimitError, match="exceeds the provider's limit"):
         CSOClient(requests_per_second=2)
 
 
 @responses.activate
 def test_data_calls_are_spaced_20_seconds(sleeps):
-    """Metadata then data: the second waits out the 20 s gap."""
+    """This function checks that after a metadata call, the data call waits out the 20 s gap."""
     add_rpc(METADATA, "metadata_cpm01")
     add_rpc(DATASET, "dataset_cpm01_slice")
     CSOClient().data("CPM01", {"statistic": "CPM01C07"})
@@ -163,7 +173,7 @@ def test_data_calls_are_spaced_20_seconds(sleeps):
 
 @responses.activate
 def test_search_is_not_held_by_data_calls(sleeps):
-    """A search right after a data call does not wait 20 s."""
+    """This function checks that a search right after a data call does not wait 20 s."""
     add_rpc(METADATA, "metadata_cpm01")
     add_rpc(SEARCH, "search_cpi")
     client = CSOClient()
@@ -174,7 +184,7 @@ def test_search_is_not_held_by_data_calls(sleeps):
 
 @responses.activate
 def test_retry_after_is_honoured(sleeps):
-    """A 429's numeric Retry-After is waited out in full before retrying."""
+    """This function checks that a 429's numeric Retry-After is waited out in full before retrying."""
     responses.get(BASE, status=429, headers={"Retry-After": "45"})
     add_rpc(SEARCH, "search_cpi")
     CSOClient().search("cpi")
@@ -182,7 +192,7 @@ def test_retry_after_is_honoured(sleeps):
 
 
 def test_cli_rejects_a_faster_rate(capsys):
-    """``--requests-per-second`` above the limit is a clean CLI error."""
+    """This function checks that ``--requests-per-second`` above the limit is a clean CLI error."""
     with pytest.raises(SystemExit) as info:
         main(["--requests-per-second", "5", "search", "cpi"])
     assert info.value.code == 1

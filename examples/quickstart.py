@@ -1,12 +1,13 @@
-"""A runnable tour of cso-client (calls the live CSO PxStat API).
+"""
+This module is a runnable tour of cso-client (calls the live CSO PxStat API).
 
 Run with ``uv run python examples/quickstart.py``. The CSO throttles data
 requests, so the client spaces them 20 seconds apart: this takes a minute.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from cso import CSOClient
+from cso import CSOClient  # For the client the tour drives
 
 with CSOClient() as client:
     # Which tables are about consumer prices?
