@@ -110,7 +110,10 @@ request). Otherwise they re-check, per series, the periods from
 `lookback_days` (730, two years, by default) before the last stored date,
 append new periods and overwrite values the CSO has revised. Older history is
 kept as stored. Without `filters`, the slice is the codes the file already
-holds; if nothing changed, the file is not touched.
+holds; if nothing changed, the file is not touched. The update is wrapkit's
+`update_frame`: the file is sorted by the table's dimensions and date and has
+the same bytes on every run, and a stored file with other columns raises
+`wrapkit.incremental.SchemaChangeError` instead of being rewritten.
 
 ```python
 client = CSOClient()

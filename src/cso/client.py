@@ -34,7 +34,6 @@ from wrapkit.frames import (
     empty_tidy,  # For the empty frame when nothing is selected
     period_end,  # For the end of an ``end`` bound
     period_start,  # For the start of a bound
-    tidy_frame,  # For the tidy frame update_csv writes
 )
 from wrapkit.http import (
     EndpointLimit,  # For the data endpoint's own limit
@@ -43,8 +42,7 @@ from wrapkit.http import (
 )
 from wrapkit.incremental import (
     read_existing,  # For reading the stored CSV
-    select_new,  # For picking new and revised rows
-    upsert,  # For merging them into the stored rows
+    update_frame,  # For updating the stored CSV in place
 )
 from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
 from wrapkit.log import package_logger  # For the package logger
@@ -806,7 +804,10 @@ class CSOClient(BaseClient):
         new periods are appended and revised values (or labels and units)
         overwrite the stored ones; older history is kept as stored. Series not
         yet in the file are added in full. The file is left untouched when
-        nothing is new or revised.
+        nothing is new or revised. The update is wrapkit's ``update_frame``:
+        the file is sorted by the table's dimensions and date and has the same
+        bytes on every run, and a stored file with other columns raises
+        ``wrapkit.incremental.SchemaChangeError``.
 
         Args:
             path: The CSV file to create or update.
@@ -840,24 +841,27 @@ class CSOClient(BaseClient):
         fresh = self._fetch_after(info, stored, filters, lookback_days=lookback_days)
         dims = dims_of(info)
         keys = _key_columns(info)
-        compared = [c for c in [*dims, "value", "unit"] if c not in keys]
-        changed = select_new(fresh, stored, keys, compared, date_cols=[])
-        if changed.empty and existed:
+        if fresh.empty and existed:
             _log.info("%s is already up to date", csv_path)
-            return changed
-        combined = (
-            changed
-            if stored.empty
-            else upsert(stored, changed, keys, date_cols=["date"])
-        )
-        write_frame(tidy_frame(combined, dims), csv_path, "csv")
-        _log.info(
-            "Added or revised %d observations in %s (%d rows total)",
-            len(changed),
+            return fresh
+        result = update_frame(
             csv_path,
-            len(combined),
+            fresh,
+            keys,
+            [*dims, "date"],
+            value_cols=[c for c in [*dims, "value", "unit"] if c not in keys],
+            number_cols=["value"],
         )
-        return changed
+        if not result.written:
+            _log.info("%s is already up to date", csv_path)
+        else:
+            _log.info(
+                "Added or revised %d observations in %s (%d rows total)",
+                len(result.changes),
+                csv_path,
+                result.rows,
+            )
+        return result.changes
 
     def _fetch_after(
         self,
