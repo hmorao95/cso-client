@@ -7,6 +7,7 @@ import os  # For backdating a file's modified time
 import pandas as pd  # For reading the updated CSV
 import pytest  # For raises checks
 import responses  # For mocking the service's answers
+from wrapkit.incremental import SchemaChangeError  # For the column-change error
 
 from tests.conftest import (
     CPI_FILTERS,  # For the CPI slice's filters
@@ -112,6 +113,23 @@ def test_force_without_changes_leaves_file(client, tmp_path):
     changed = client.update_csv(path, force=True, lookback_days=0)
 
     assert changed.empty
+    assert path.read_bytes() == before
+
+
+@responses.activate
+def test_other_columns_are_refused(client, tmp_path):
+    """This function checks that a stored file with other columns raises and is left as it is."""
+    add_rpc(METADATA, "metadata_cpm01")
+    add_rpc(DATASET, "dataset_cpm01_slice")
+    path = tmp_path / "cpi.csv"
+    client.update_csv(path, "CPM01", CPI_FILTERS)
+    stored = pd.read_csv(path, dtype=str)
+    stored["note"] = "x"
+    stored.to_csv(path, index=False)
+    before = path.read_bytes()
+
+    with pytest.raises(SchemaChangeError, match="note"):
+        client.update_csv(path, force=True)
     assert path.read_bytes() == before
 
 
