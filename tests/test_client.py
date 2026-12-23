@@ -25,6 +25,7 @@ from tests.conftest import (
     METADATA,  # For the metadata method name
     SEARCH,  # For the search method name
     add_cpi,  # For registering the CPI answers
+    add_periods,  # For registering a made-up table over given time codes
     add_rpc,  # For registering recorded answers
     body_of,  # For reading the JSON-RPC body sent
     load,  # For loading recorded answers
@@ -307,6 +308,74 @@ def test_time_filter_and_bounds_intersect(client):
     client.data("CPM01", {"time": ["202401", "202512"]}, start="2025")
     params = body_of(responses.calls[1].request)["params"]
     assert params["dimension"]["TLIST(M1)"]["category"]["index"] == ["202512"]
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("time_id", "codes", "start", "end", "kept", "date"),
+    [
+        (
+            "TLIST(Q1)",
+            ["20244", "20251", "20252", "20253"],
+            "2025",
+            "2025-Q2",
+            ["20251", "20252"],
+            "2025-04-01",
+        ),
+        (
+            "TLIST(D1)",
+            ["2021M12D31", "2022M03D17", "2022M03D24"],
+            "2022",
+            "2022-03-20",
+            ["2022M03D17"],
+            "2022-03-17",
+        ),
+        (
+            "TLIST(M1)",
+            ["2022M1", "2022M2", "2022M3"],
+            "2022-02",
+            None,
+            ["2022M2", "2022M3"],
+            "2022-03-01",
+        ),
+    ],
+)
+def test_bounds_on_other_code_shapes(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one parameter per column of the table above
+    client, time_id, codes, start, end, kept, date
+):
+    """This function checks that bounds select five-digit quarters, spelled-out days and short months."""
+    add_periods(time_id, codes, [1.0] * len(codes))
+
+    frame = client.data("TST01", start=start, end=end)
+
+    assert frame["period"].tolist() == kept
+    assert frame["date"].max() == pd.Timestamp(date)
+    params = body_of(responses.calls[1].request)["params"]
+    assert params["dimension"][time_id]["category"]["index"] == kept
+
+
+@responses.activate
+def test_bounds_without_any_dated_period(client):
+    """This function checks that bounds are refused when no period has a date to compare."""
+    add_periods("TLIST(X1)", ["Census 1", "Census 2"], [1.0, 2.0])
+
+    with pytest.raises(ValueError, match=r"table TST01.*Census 1, Census 2"):
+        client.data("TST01", start="2020")
+
+    assert len(responses.calls) == 1
+    assert client.data("TST01", last=1)["date"].isna().all()
+
+
+@responses.activate
+def test_bounds_name_the_periods_without_a_date(client):
+    """This function checks that a period without a date is left out of bounds with a warning."""
+    codes = ["2022W51", "2022W52", "2022W53", "2023W01"]
+    add_periods("TLIST(W1)", codes, [1.0, 2.0, 3.0, 4.0])
+
+    with pytest.warns(UserWarning, match=r"1 of the 4 periods.*TST01.*2022W53"):
+        frame = client.data("TST01", start="2022-12-26")
+
+    assert frame["period"].tolist() == ["2022W52", "2023W01"]
 
 
 @responses.activate

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Quarters spelled with five digits (`20253`, used by many quarterly tables,
+  the Labour Force Survey among them), days such as `2010M01D01` and months
+  such as `2022M1` now have a `date`. It used to be empty, so `data()` with
+  `start` or `end` returned no rows for those tables, without an error, and
+  `new_observations()` returned every stored row as new. `period_date()` takes
+  the table's frequency as an optional second argument, because five digits
+  mean a quarter only in a quarterly table: `period_date("20253", "Q1")`.
+- `data()` and the export methods no longer leave out periods silently when
+  `start` or `end` is given and a time code has no known date. They raise a
+  `ValueError` when that is so for every period, and otherwise give a
+  `UserWarning` that names the periods left out (such as `2022W53` in some
+  weekly tables).
+- `update_csv()` and `new_observations()` find new periods whose time code has
+  no known date; they used to miss them in a table whose other periods have one.
+
+**Stored CSVs:** in files of the tables above, the rows written so far have an
+empty `date`. The next `update_csv()` that fetches the table fetches it in
+full, fills the dates in and reports those rows as revised once. That happens
+at the table's next release, or at once with `force=True` (CLI `--force`).
+
 ### Changed
 
 - `update_csv()` runs on wrapkit's shared update, `update_frame`, instead of

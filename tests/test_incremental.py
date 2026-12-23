@@ -13,6 +13,7 @@ from tests.conftest import (
     CPI_FILTERS,  # For the CPI slice's filters
     DATASET,  # For the data method name
     METADATA,  # For the metadata method name
+    add_periods,  # For registering a made-up table over given time codes
     add_rpc,  # For registering recorded answers
     body_of,  # For reading the JSON-RPC body sent
     load,  # For loading recorded answers
@@ -240,3 +241,69 @@ def test_naive_release_time(client, tmp_path):
     calls = len(responses.calls)
     client.update_csv(path)
     assert len(responses.calls) == calls + 1
+
+
+QUARTERS = ["20224", "20251", "20252", "20253"]
+
+
+@responses.activate
+def test_new_observations_with_five_digit_quarters(client):
+    """This function checks that only quarters after the stored ones are new."""
+    add_periods("TLIST(Q1)", QUARTERS, [1.0, 2.0, 3.0, 4.0])
+    stored = client.data("TST01")
+
+    assert client.new_observations(stored).empty
+    assert client.new_observations(stored[:3])["period"].tolist() == ["20253"]
+
+
+@responses.activate
+def test_new_observations_from_rows_without_dates(client):
+    """This function checks that stored rows without a date are placed by their period."""
+    add_periods("TLIST(Q1)", QUARTERS, [1.0, 2.0, 3.0, 4.0])
+    stored = client.data("TST01")[:3].assign(date=pd.NaT)
+
+    assert client.new_observations(stored)["period"].tolist() == ["20253"]
+
+
+@responses.activate
+def test_new_observations_without_a_period_column(client):
+    """This function checks that stored rows need no ``period`` when they are dated."""
+    add_periods("TLIST(Q1)", QUARTERS, [1.0, 2.0, 3.0, 4.0])
+    stored = client.data("TST01")[:3].drop(columns="period")
+
+    assert client.new_observations(stored)["period"].tolist() == ["20253"]
+
+
+@responses.activate
+def test_update_fills_in_missing_dates_once(client, tmp_path):
+    """This function checks that a file written without dates gets them all in one update."""
+    add_periods("TLIST(Q1)", QUARTERS, [1.0, 2.0, 3.0, 4.0])
+    path = tmp_path / "quarters.csv"
+    client.data("TST01").assign(date=pd.NaT).to_csv(path, index=False)
+
+    changed = client.update_csv(path, force=True, lookback_days=0)
+
+    assert changed["period"].tolist() == QUARTERS
+    assert pd.read_csv(path)["date"].tolist() == [
+        "2022-10-01",
+        "2025-01-01",
+        "2025-04-01",
+        "2025-07-01",
+    ]
+    assert client.update_csv(path, force=True, lookback_days=0).empty
+
+
+@responses.activate
+def test_periods_without_a_date_are_not_lost(client, tmp_path):
+    """This function checks that a new period without a date is found by both incremental helpers."""
+    weeks = ["2022W51", "2022W52"]
+    add_periods("TLIST(W1)", weeks, [1.0, 2.0])
+    path = tmp_path / "weeks.csv"
+    client.update_csv(path, "TST01")
+    responses.reset()
+    add_periods("TLIST(W1)", [*weeks, "2022W53"], [1.0, 2.0, 3.0])
+
+    assert client.new_observations(path)["period"].tolist() == ["2022W53"]
+    assert client.update_csv(path, force=True)["period"].tolist() == ["2022W53"]
+    assert client.new_observations(path).empty
+    assert client.update_csv(path, force=True).empty

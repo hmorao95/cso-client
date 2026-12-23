@@ -215,12 +215,21 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
 - Languages: `en` and `ga`; PxStat falls back to the default language when a
   table has no metadata in the one asked for.
 
-### Time codes (`TLIST(...)`, seen 2026-12-11)
+### Time codes (`TLIST(...)`, seen 2026-12-11 and 2026-12-23)
 
 - `TLIST(A1)`: `2025`, and `2025-2026` for academic years (`SUS19`).
-- `TLIST(Q1)`: `2026Q3`. `TLIST(M1)`: `202610`. `TLIST(W1)`: `2026W49`
-  (labels `2026 Week 49`). Time categories are listed oldest first.
-- Codes are zero-padded, so sorting them as text sorts them in time.
+- `TLIST(Q1)`: `2026Q3`, and `20263` in many tables (`QLF68`).
+  `TLIST(M1)`: `202610`, and `2022M1` in `HSPAE26`. `TLIST(W1)`: `2026W49`
+  (labels `2026 Week 49`). `TLIST(D1)`: `2010M01D01`. Time categories are
+  listed oldest first.
+- A five-digit code is a quarter only when the time dimension is `TLIST(Q1)`,
+  so `period_date` takes the frequency.
+- Some weekly tables (`THA25`, `TII03`) have `2019W53`, `2021W53` and
+  `2022W53`, which are not ISO weeks: they have no date. Never drop such rows
+  silently (`_check_dated` for the caller's bounds, `keep_undated` for the
+  incremental helpers).
+- Codes are zero-padded except months such as `2022M1`, so sorting them as
+  text sorts them in time in every other table.
 
 ### Errors
 

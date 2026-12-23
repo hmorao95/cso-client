@@ -23,6 +23,10 @@ from cso.periods import frequency_of, period_date  # For the helpers under test
         ("2026W49", "2026-11-30"),
         ("2026W01", "2025-12-29"),
         ("20261211", "2026-12-11"),
+        ("2022M1", "2022-01-01"),
+        ("2022M12", "2022-12-01"),
+        ("2010M01D01", "2010-01-01"),
+        ("2022M03D17", "2022-03-17"),
     ],
 )
 def test_known_codes(code, expected):
@@ -30,7 +34,40 @@ def test_known_codes(code, expected):
     assert period_date(code) == pd.Timestamp(expected)
 
 
-@pytest.mark.parametrize("code", ["202613", "2026W54", "Census 2022", "", "20261332"])
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("20251", "2025-01-01"),
+        (20253, "2025-07-01"),
+        ("20254", "2025-10-01"),
+        ("2025Q3", "2025-07-01"),
+    ],
+)
+def test_quarterly_codes(code, expected):
+    """This function checks that quarters are read with or without their Q in a quarterly table."""
+    assert period_date(code, "Q1") == pd.Timestamp(expected)
+
+
+@pytest.mark.parametrize("frequency", [None, "A1", "H1", "M1", "W1", "D1"])
+def test_five_digits_are_a_quarter_only_in_a_quarterly_table(frequency):
+    """This function checks that a five-digit code has no date when it may be another period."""
+    assert period_date("20251", frequency) is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "202613",
+        "2026W54",
+        "2022W53",
+        "Census 2022",
+        "",
+        "20261332",
+        "2022M13",
+        "2022M02D30",
+        "20255",
+    ],
+)
 def test_unknown_codes_are_none(code):
     """This function checks that an unknown shape or an impossible date gives None."""
     assert period_date(code) is None
