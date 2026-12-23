@@ -48,6 +48,9 @@ What the options mean:
 - `start` and `end` keep the periods between them: `start="2020"`,
   `end="2024-Q2"`, `end="2024-06-15"`. A period (year, quarter, month) covers
   all of it, so `end="2024"` keeps all of 2024; a full date is inclusive.
+  Periods whose time code has no known date (see [Time codes](#time-codes))
+  cannot be compared with a bound: they are left out with a `UserWarning` that
+  names them, and if the table has no other periods a `ValueError` is raised.
 - `last` keeps the latest N periods (after `start` and `end`).
 - `lang` selects the language of labels and metadata, `"en"` (default) or
   `"ga"`; tables without Irish metadata come in English.
@@ -75,8 +78,9 @@ second request waits about 20 seconds.
 | `value` | `float64`; `NaN` where the CSO has no figure |
 | `unit` | The statistic's unit (`%`, `€`, `Base Dec 2023=100`) |
 
-Rows are sorted by the code columns, then the period, so each series' rows are
-together and in time order. `client.dimensions(table)` shows which column each
+Rows are sorted by the code columns, then the period's code as text, so each
+series' rows are together and in time order (except in tables whose months have
+no leading zero, where `2022M10` comes before `2022M2`: sort those by `date`). `client.dimensions(table)` shows which column each
 dimension becomes. `as_polars=True` returns a `polars.DataFrame` (install the
 `polars` extra: `pip install "cso-client[polars]"`).
 
@@ -94,12 +98,16 @@ compactly. `cso.period_date(code)` gives the date the tidy frame uses:
 |---|---|---|
 | `TLIST(A1)` | `2025` | 2025-01-01 |
 | `TLIST(A1)` | `2025-2026` (academic or financial year) | 2025-01-01 |
-| `TLIST(Q1)` | `2026Q3` | 2026-07-01 |
-| `TLIST(M1)` | `202610` | 2026-10-01 |
+| `TLIST(Q1)` | `2026Q3` or `20263` | 2026-07-01 |
+| `TLIST(M1)` | `202610` or `2026M10` | 2026-10-01 |
 | `TLIST(W1)` | `2026W49` (ISO week) | 2026-11-30 (its Monday) |
+| `TLIST(D1)` | `2010M01D01` or `20100101` | 2010-01-01 |
 
-Half-years (`2026H1`) and days (`20261211`) are read too. Any other code
-keeps `date` empty and stays in `period`.
+Half-years (`2026H1`) are read too. A five-digit code such as `20263` is a
+quarter only in a quarterly table, so on its own it needs the frequency:
+`cso.period_date("20263", "Q1")`. Any other code keeps `date` empty and stays
+in `period`; that includes a week 53 of a year that has 52 ISO weeks
+(`2022W53`), which a few weekly tables use.
 
 ## Incremental updates
 
@@ -121,6 +129,11 @@ client.update_csv("cpi.csv", "CPM01", {"statistic": "CPM01C07"})  # first run
 changed = client.update_csv("cpi.csv")  # later: the rows added or revised
 client.update_csv("cpi.csv", force=True)  # fetch even if not re-released
 ```
+
+Files of tables with five-digit quarters, days such as `2010M01D01` or months
+such as `2022M1`, written by version 0.2.0 or earlier, have an empty `date` in
+those rows. The first later update that fetches the table fills them in, and
+counts those rows as revised once; pass `force=True` to do it now.
 
 `new_observations(existing)` returns only the rows newer than each series'
 last period in `existing` (a tidy DataFrame or a CSV written by this

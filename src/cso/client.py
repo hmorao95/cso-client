@@ -17,6 +17,7 @@ from __future__ import annotations  # For postponed evaluation of annotations
 
 import datetime as dt  # For release dates and the ``since`` date
 import json  # For the JSON-RPC request body and its log line
+import warnings  # For naming the periods a bound cannot place
 from collections.abc import Iterable  # For filter values that may be iterables
 from pathlib import Path  # For output file paths
 from types import MappingProxyType  # For the read-only per-endpoint limits
@@ -61,7 +62,10 @@ from cso.models import (
     SearchResult,  # For search hits
     TableInfo,  # For table metadata
 )
-from cso.periods import period_date  # For dating time codes against the bounds
+from cso.periods import (
+    frequency_of,  # For the time dimension's frequency
+    period_date,  # For dating time codes against the bounds
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping  # For the filter and selection type hints
@@ -610,8 +614,10 @@ class CSOClient(BaseClient):
 
         Raises:
             TableNotFoundError: If the CSO has no such table.
-            ValueError: If a filter names an unknown dimension or category, or
-                a bound cannot be parsed.
+            ValueError: If a filter names an unknown dimension or category, a
+                bound cannot be parsed, or a bound is given and none of the
+                periods has a date to compare with it. When only some have
+                none, they are left out with a ``UserWarning`` naming them.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by the helpers
         whole = not filters and start is None and end is None and last is None
         if whole:
@@ -634,6 +640,7 @@ class CSOClient(BaseClient):
         start: str | None = None,
         end: str | None = None,
         last: int | None = None,
+        keep_undated: bool = False,
     ) -> pd.DataFrame:
         """
         This method fetches the slice of a table that the filters and bounds select.
@@ -644,6 +651,8 @@ class CSOClient(BaseClient):
             start: See :meth:`data`.
             end: See :meth:`data`.
             last: See :meth:`data`.
+            keep_undated: Keep the periods whose code has no known date
+                whatever the bounds, instead of refusing or leaving them out.
 
         Returns:
             The tidy frame (empty, with no request, when nothing is selected).
@@ -653,12 +662,17 @@ class CSOClient(BaseClient):
         time = info.time
         if time is not None and (bounds != (None, None) or last is not None):
             codes = selection.get(time.id, list(time.codes))
-            selection[time.id] = _periods_within(codes, bounds, last)
+            dates = _period_dates(info, codes)
+            if bounds != (None, None) and not keep_undated:
+                _check_dated(info, dates)
+            selection[time.id] = _periods_within(
+                dates, bounds, last, keep_undated=keep_undated
+            )
         if any(not codes for codes in selection.values()):
             _log.info("Nothing in table %s matches the filters", info.code)
             return empty_tidy(dims_of(info))
         dataset = self.dataset_raw(info.code, selection)
-        return _filter_dates(to_tidy(dataset, info), bounds)
+        return _filter_dates(to_tidy(dataset, info), bounds, keep_undated=keep_undated)
 
     def to_csv(  # ruff: ignore[too-many-parameters] - keyword-only options
         self,
@@ -766,8 +780,10 @@ class CSOClient(BaseClient):
 
         For each series (one combination of statistic and classification
         codes) the latest stored period is the cutoff and only later periods
-        are returned; series absent from ``existing`` come in full. Unlike
-        :meth:`update_csv`, revised older values are not looked for.
+        are returned; series absent from ``existing`` come in full. A period
+        whose code has no known date is returned when ``existing`` does not
+        hold it. Unlike :meth:`update_csv`, revised older values are not
+        looked for.
 
         Args:
             existing: A tidy DataFrame or a CSV written by this library, for
@@ -803,7 +819,11 @@ class CSOClient(BaseClient):
         and compare them with the file, since the CSO revises recent figures:
         new periods are appended and revised values (or labels and units)
         overwrite the stored ones; older history is kept as stored. Series not
-        yet in the file are added in full. The file is left untouched when
+        yet in the file are added in full. Periods whose code has no known
+        date are compared on every fetch. A file that holds rows without a
+        date for periods that can be dated (written by version 0.2.0 or
+        earlier) is fetched once in full to fill the dates in; those rows
+        count as revised. The file is left untouched when
         nothing is new or revised. The update is wrapkit's ``update_frame``:
         the file is sorted by the table's dimensions and date and has the same
         bytes on every run, and a stored file with other columns raises
@@ -849,7 +869,7 @@ class CSOClient(BaseClient):
             fresh,
             keys,
             [*dims, "date"],
-            value_cols=[c for c in [*dims, "value", "unit"] if c not in keys],
+            value_cols=[c for c in ["date", *dims, "value", "unit"] if c not in keys],
             number_cols=["value"],
         )
         if not result.written:
@@ -878,7 +898,12 @@ class CSOClient(BaseClient):
         ``lookback_days=None`` only rows strictly after it are kept; otherwise
         rows on or after ``lookback_days`` before it, so revised values can be
         compared. Series absent from ``stored`` are kept in full. When every
-        series is stored, the fetch starts at the earliest cutoff.
+        series is stored, the fetch starts at the earliest cutoff. Rows
+        without a date have no place around a cutoff: they are all kept, or,
+        with ``lookback_days=None``, those whose period is not stored.
+        Stored rows without a date whose period can be dated take that date
+        with ``lookback_days=None``; otherwise there is then no cutoff, so
+        the caller can fill in their dates.
 
         Args:
             info: The table's metadata.
@@ -893,19 +918,19 @@ class CSOClient(BaseClient):
         """
         wanted = filters or _stored_filters(info, stored)
         series = _series_columns(info)
-        last_seen: dict[str, pd.Timestamp] = {}
-        if not stored.empty:
-            dated = stored.assign(date=pd.to_datetime(stored["date"])).dropna(
-                subset=["date"]
-            )
-            if not dated.empty:
-                maxima = dated.groupby(_series_key(dated, series))["date"].max()
-                last_seen = {str(k): pd.Timestamp(v) for k, v in maxima.items()}
+        if "period" not in stored.columns:
+            stored = stored.assign(period="")
+        last_seen = _last_dates(info, stored, date_periods=lookback_days is None)
         window = pd.Timedelta(days=lookback_days or 0)
         start = None
         if last_seen and not filters:
             start = (min(last_seen.values()) - window).date().isoformat()
-        fresh = self._slice(info, wanted, start=start)
+        fresh = self._slice(info, wanted, start=start, keep_undated=True)
+        undated = fresh[fresh["date"].isna()]
+        if lookback_days is None and not undated.empty and not stored.empty:
+            keys = _key_columns(info)
+            held = _series_key(undated, keys).isin(_series_key(stored, keys))
+            fresh = fresh.drop(index=undated.index[held.to_numpy()])
         if not fresh.empty and last_seen:
             cutoff = pd.to_datetime(_series_key(fresh, series).map(last_seen))
             after = (
@@ -913,9 +938,9 @@ class CSOClient(BaseClient):
                 if lookback_days is None
                 else fresh["date"] >= cutoff - window
             )
-            fresh = fresh[(cutoff.isna() | after).to_numpy()].reset_index(drop=True)
+            fresh = fresh[(cutoff.isna() | after | fresh["date"].isna()).to_numpy()]
         _log.debug("%d observations past the stored cutoff", len(fresh))
-        return fresh
+        return fresh.reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1219,18 +1244,67 @@ def _within(
     return True
 
 
+def _period_dates(
+    info: TableInfo, codes: Iterable[str]
+) -> dict[str, pd.Timestamp | None]:
+    """
+    This function dates time codes by the frequency of a table's time dimension.
+
+    Args:
+        info: The table's metadata.
+        codes: Time codes.
+
+    Returns:
+        Each code's date in the order given, ``None`` where it has none.
+    """
+    frequency = frequency_of(info.time.id) if info.time else None
+    return {code: period_date(code, frequency) for code in codes}
+
+
+def _check_dated(info: TableInfo, dates: Mapping[str, pd.Timestamp | None]) -> None:
+    """
+    This function reports the periods that ``start`` and ``end`` cannot be compared with.
+
+    Args:
+        info: The table's metadata.
+        dates: As :func:`_period_dates` returns.
+
+    Raises:
+        ValueError: If there are periods and none has a date. When only some
+            have none, a ``UserWarning`` names them instead.
+    """
+    undated = [code for code, date in dates.items() if date is None]
+    if not undated:
+        return
+    names = ", ".join(undated[:5]) + (", ..." if len(undated) > 5 else "")  # ruff: ignore[magic-value-comparison] - as many as fit a message
+    if len(undated) == len(dates):
+        msg = (
+            f"start and end cannot be applied to table {info.code}: the dates of "
+            f"its time codes are not known ({names}). Use last, or a time filter."
+        )
+        raise ValueError(msg)
+    msg = (
+        f"start and end leave out {len(undated)} of the {len(dates)} periods of "
+        f"table {info.code}, whose dates are not known: {names}."
+    )
+    warnings.warn(msg, UserWarning, stacklevel=4)
+
+
 def _periods_within(
-    codes: list[str],
+    dates: Mapping[str, pd.Timestamp | None],
     bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
     last: int | None,
+    *,
+    keep_undated: bool = False,
 ) -> list[str]:
     """
     This function selects the time codes within the bounds, then the latest ``last``.
 
     Args:
-        codes: Time codes, oldest first.
+        dates: Each time code's date (see :func:`_period_dates`), oldest first.
         bounds: As :func:`_bounds` returns.
         last: How many of the latest periods to keep, or ``None`` for all.
+        keep_undated: Keep the codes without a date whatever the bounds.
 
     Returns:
         The selected codes, oldest first.
@@ -1238,7 +1312,11 @@ def _periods_within(
     Raises:
         ValueError: If ``last`` is not a positive whole number.
     """
-    chosen = [c for c in codes if _within(period_date(c), bounds)]
+    chosen = [
+        code
+        for code, date in dates.items()
+        if _within(date, bounds) or (keep_undated and date is None)
+    ]
     if last is None:
         return chosen
     if isinstance(last, bool) or not isinstance(last, int) or last < 1:
@@ -1250,6 +1328,8 @@ def _periods_within(
 def _filter_dates(
     frame: pd.DataFrame,
     bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
+    *,
+    keep_undated: bool = False,
 ) -> pd.DataFrame:
     """
     This function keeps the rows of a tidy frame between the bounds.
@@ -1257,6 +1337,7 @@ def _filter_dates(
     Args:
         frame: A tidy frame.
         bounds: As :func:`_bounds` returns.
+        keep_undated: Keep the rows without a date too.
 
     Returns:
         The rows within the bounds (the frame itself when there are none).
@@ -1264,6 +1345,8 @@ def _filter_dates(
     if frame.empty or bounds == (None, None):
         return frame
     mask = frame["date"].map(lambda d: _within(d, bounds)).astype(bool)
+    if keep_undated:
+        mask |= frame["date"].isna()
     return frame[mask.to_numpy()].reset_index(drop=True)
 
 
@@ -1310,6 +1393,39 @@ def _series_key(frame: pd.DataFrame, columns: list[str]) -> pd.Series:
     """
     text = frame[columns].astype("string").fillna("")
     return text.agg("\x1f".join, axis=1)
+
+
+def _last_dates(
+    info: TableInfo, stored: pd.DataFrame, *, date_periods: bool
+) -> dict[str, pd.Timestamp]:
+    """
+    This function returns the latest stored date of each series.
+
+    Args:
+        info: The table's metadata.
+        stored: The stored rows, with a ``period`` column.
+        date_periods: What to do with rows that have no date though their
+            period can be dated: date them by it (``True``), or return no
+            dates at all, so everything is fetched again (``False``).
+
+    Returns:
+        :func:`_series_key` to the latest date, without the series that have
+        none.
+    """
+    if stored.empty:
+        return {}
+    dates = pd.to_datetime(stored["date"])
+    periods = stored["period"]
+    known = pd.to_datetime(periods.map(_period_dates(info, periods.unique())))
+    if date_periods:
+        dates = dates.fillna(known)
+    elif (dates.isna() & known.notna()).any():
+        return {}
+    dated = stored.assign(date=dates).dropna(subset=["date"])
+    if dated.empty:
+        return {}
+    maxima = dated.groupby(_series_key(dated, _series_columns(info)))["date"].max()
+    return {str(k): pd.Timestamp(v) for k, v in maxima.items()}
 
 
 def _stored_table(stored: pd.DataFrame, table: str | None) -> str:

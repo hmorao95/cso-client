@@ -139,6 +139,40 @@ def add_cpi() -> None:
     add_rpc(DATASET, "dataset_cpm01_slice", matrix="CPM01")
 
 
+def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
+    """
+    This function registers a made-up table ``TST01`` with one series over given time codes.
+
+    Args:
+        time_id: The id of its time dimension, such as ``TLIST(Q1)``.
+        codes: The time codes, oldest first.
+        values: One value per time code.
+    """
+
+    def dimension(label: str, index: list[str], **extra: Any) -> dict[str, Any]:
+        labels = {code: code for code in index}
+        return {"label": label, "category": {"index": index, "label": labels, **extra}}
+
+    unit = {"TST01C01": {"label": "Thousand", "decimals": 1}}
+    cube = {
+        "class": "dataset",
+        "version": "2.0",
+        "id": ["STATISTIC", time_id],
+        "size": [1, len(codes)],
+        "role": {"metric": ["STATISTIC"], "time": [time_id]},
+        "extension": {"matrix": "TST01"},
+        "updated": "2026-01-15T11:00:00Z",
+        "label": "Made-up table",
+        "dimension": {
+            "STATISTIC": dimension("Statistic", ["TST01C01"], unit=unit),
+            time_id: dimension("Period", codes),
+        },
+    }
+    answer = {"jsonrpc": "2.0", "id": "1"}
+    add_rpc(METADATA, {**answer, "result": {**cube, "value": []}}, matrix="TST01")
+    add_rpc(DATASET, {**answer, "result": {**cube, "value": values}}, matrix="TST01")
+
+
 @pytest.fixture
 def client() -> Iterator[CSOClient]:
     """This function returns a client without an on-disk cache."""

@@ -17,7 +17,10 @@ import pandas as pd  # For the tidy data frame
 from wrapkit.frames import empty_tidy, tidy_frame  # For the tidy frame, empty or not
 
 from cso.models import TableInfo  # For table metadata read from the dataset
-from cso.periods import period_date  # For each period's date
+from cso.periods import (
+    frequency_of,  # For the time dimension's frequency
+    period_date,  # For each period's date
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence  # For the dimension list type hints
@@ -154,7 +157,8 @@ def to_tidy(dataset: dict[str, Any], info: TableInfo | None = None) -> pd.DataFr
         frame[dim_meta.column] = codes
         frame[f"{dim_meta.column}_label"] = codes.map(dim_meta.label_of)
     dates = pd.Series(frame["period"].unique())
-    lookup = dict(zip(dates, dates.map(period_date), strict=True))
+    frequency = frequency_of(time.id) if time else None
+    lookup = {code: period_date(code, frequency) for code in dates}
     frame["date"] = frame["period"].map(lookup)
     frame["value"] = pd.Series(values_of(dataset, size), dtype="float64")
     return tidy_frame(frame, dims_of(meta))
