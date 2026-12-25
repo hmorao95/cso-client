@@ -277,6 +277,11 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   and `_label` column per classification (snake-cased dimension label, or id
   on a clash), `period`, `value`, `unit`. Incremental keys are the code
   columns plus `period` (not `date`, which can be `NaT`).
+- **Release a CSV holds**: `update_csv` writes the release time of the data
+  answer (not of the metadata, which can be newer than cached data) to the
+  CSV's provenance record (`wrapkit.provenance`, entry `cso_release`) and skips
+  the fetch only when the record matches both the file's SHA-256 and the
+  table's `updated`. Never decide from a file's modification time.
 - **Secrets**: none are needed today. If a PxStat `SubscriberKey` is ever
   supported, read it from an environment variable; never commit, log or cache
   it.

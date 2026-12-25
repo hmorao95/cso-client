@@ -139,7 +139,13 @@ def add_cpi() -> None:
     add_rpc(DATASET, "dataset_cpm01_slice", matrix="CPM01")
 
 
-def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
+def add_periods(
+    time_id: str,
+    codes: list[str],
+    values: list[float],
+    *,
+    updated: str = "2026-01-15T11:00:00Z",
+) -> None:
     """
     This function registers a made-up table ``TST01`` with one series over given time codes.
 
@@ -147,6 +153,7 @@ def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
         time_id: The id of its time dimension, such as ``TLIST(Q1)``.
         codes: The time codes, oldest first.
         values: One value per time code.
+        updated: When the table was released.
     """
 
     def dimension(label: str, index: list[str], **extra: Any) -> dict[str, Any]:
@@ -161,7 +168,7 @@ def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
         "size": [1, len(codes)],
         "role": {"metric": ["STATISTIC"], "time": [time_id]},
         "extension": {"matrix": "TST01"},
-        "updated": "2026-01-15T11:00:00Z",
+        "updated": updated,
         "label": "Made-up table",
         "dimension": {
             "STATISTIC": dimension("Statistic", ["TST01C01"], unit=unit),

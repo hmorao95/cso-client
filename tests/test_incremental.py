@@ -2,13 +2,21 @@
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
-import os  # For backdating a file's modified time
+import shutil  # For copying a stored file
 
 import pandas as pd  # For reading the updated CSV
 import pytest  # For raises checks
 import responses  # For mocking the service's answers
 from wrapkit.incremental import SchemaChangeError  # For the column-change error
+from wrapkit.io import write_frame  # For writing a file as an earlier run left it
+from wrapkit.provenance import (
+    record_path,  # For the record next to a file
+    write_record,  # For recording an earlier release
+)
 
+from cso import CSOClient  # For clients with and without a cache
+from cso.jsonstat import to_tidy  # For the tidy frame of a recorded answer
+from cso.models import TableInfo  # For the metadata of a recorded answer
 from tests.conftest import (
     CPI_FILTERS,  # For the CPI slice's filters
     DATASET,  # For the data method name
@@ -27,10 +35,29 @@ def _slice_with(value: float):
     return data
 
 
-def _age(path, seconds=10 * 365 * 86400):
-    """This function makes a file look written long ago (before the table's release)."""
-    stamp = path.stat().st_mtime - seconds
-    os.utime(path, (stamp, stamp))
+def _released(data, updated):
+    """This function returns a recorded answer as a release of another time."""
+    data["result"]["updated"] = updated
+    return data
+
+
+def _only(data, statistic):
+    """This function returns the CPI slice with one of its two statistics."""
+    cube = data["result"]
+    category = cube["dimension"]["STATISTIC"]["category"]
+    at = category["index"].index(statistic)
+    half = len(cube["value"]) // 2
+    category["index"] = [statistic]
+    cube["size"][0] = 1
+    cube["value"] = cube["value"][at * half : (at + 1) * half]
+    return data
+
+
+def _methods():
+    """This function returns the JSON-RPC methods called so far, by their last word."""
+    return [
+        body_of(c.request)["method"].rsplit(".", 1)[-1] for c in list(responses.calls)
+    ]
 
 
 @responses.activate
@@ -51,7 +78,7 @@ def test_first_run_writes_the_slice(client, tmp_path):
 
 @responses.activate
 def test_unchanged_table_is_not_fetched(client, tmp_path):
-    """This function checks that a table not released since the file was written costs one request."""
+    """This function checks that a file that holds the table's current release costs one request."""
     add_rpc(METADATA, "metadata_cpm01")
     add_rpc(DATASET, "dataset_cpm01_slice")
     path = tmp_path / "cpi.csv"
@@ -73,10 +100,10 @@ def test_revisions_are_picked_up(client, tmp_path):
     add_rpc(DATASET, "dataset_cpm01_slice")
     path = tmp_path / "cpi.csv"
     client.update_csv(path, "CPM01", CPI_FILTERS)
-    _age(path)
     responses.reset()
-    add_rpc(METADATA, "metadata_cpm01")
-    add_rpc(DATASET, _slice_with(9.9))
+    later = "2026-02-12T11:00:00Z"
+    add_rpc(METADATA, _released(load("metadata_cpm01"), later))
+    add_rpc(DATASET, _released(_slice_with(9.9), later))
 
     changed = client.update_csv(path, lookback_days=61)
 
@@ -210,7 +237,6 @@ def test_missing_columns(client, tmp_path):
             "value": [1.0],
         }
     ).to_csv(path, index=False)
-    _age(path)
     with pytest.raises(ValueError, match="missing column"):
         client.update_csv(path)
 
@@ -307,3 +333,154 @@ def test_periods_without_a_date_are_not_lost(client, tmp_path):
     assert client.update_csv(path, force=True)["period"].tolist() == ["2022W53"]
     assert client.new_observations(path).empty
     assert client.update_csv(path, force=True).empty
+
+
+# --------------------------------------------------------------------------- #
+# Which release a file holds
+# --------------------------------------------------------------------------- #
+
+MONTHS = ["202510", "202511", "202512"]
+# Two releases of the made-up table: the first ends in October.
+FIRST, SECOND = "2025-11-13T11:00:00Z", "2026-01-15T11:00:00Z"
+
+
+def _release_first():
+    """This function serves the first release of the made-up table."""
+    responses.reset()
+    add_periods("TLIST(M1)", MONTHS[:1], [1.0], updated=FIRST)
+
+
+def _release_second():
+    """This function serves the second release, with two more months."""
+    responses.reset()
+    add_periods("TLIST(M1)", MONTHS, [1.0, 2.0, 3.0], updated=SECOND)
+
+
+@responses.activate
+def test_a_file_written_again_after_the_release_is_fetched(client, tmp_path):
+    """This function checks that a checkout or copy (same bytes, today's file time) is not called current."""
+    _release_first()
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01")
+    copied = tmp_path / "copy.csv"
+    shutil.copyfile(path, copied)
+    _release_second()
+
+    # The file with its record, and the file alone: both lack two months.
+    assert client.update_csv(path)["period"].tolist() == MONTHS[1:]
+    assert client.update_csv(copied)["period"].tolist() == MONTHS[1:]
+
+
+@responses.activate
+def test_a_copy_with_its_record_is_current(client, tmp_path):
+    """This function checks that the record next to the file says which release it holds, wherever it is."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01")
+    clone = tmp_path / "clone"
+    shutil.copytree(tmp_path, clone, ignore=shutil.ignore_patterns("clone"))
+    responses.calls.reset()
+
+    assert client.update_csv(clone / "months.csv").empty
+    assert _methods() == ["ReadMetadata"]
+
+
+@responses.activate
+def test_a_file_without_a_record_is_fetched_once(client, tmp_path):
+    """This function checks that a file of an earlier version, or an export, is fetched, then recorded."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.to_csv(path, "TST01", end="2025-10")
+    assert client.update_csv(path)["period"].tolist() == MONTHS[1:]
+
+    complete = tmp_path / "complete.csv"
+    client.to_csv(complete, "TST01")
+    before = complete.read_bytes()
+    responses.calls.reset()
+    assert client.update_csv(complete).empty
+    assert client.update_csv(complete).empty
+    assert _methods() == ["ReadMetadata", "ReadDataset", "ReadMetadata"]
+    assert complete.read_bytes() == before
+
+
+@responses.activate
+def test_an_edited_file_is_fetched(client, tmp_path):
+    """This function checks that a file changed since it was recorded is not called current."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01")
+    lines = path.read_text("utf-8").splitlines(keepends=True)
+    path.write_text("".join(lines[:-1]), "utf-8", newline="")
+
+    assert client.update_csv(path)["period"].tolist() == ["202512"]
+
+
+@pytest.mark.parametrize("text", ["", "{}", "[1]", "not JSON"])
+@responses.activate
+def test_an_unreadable_record_is_no_record(client, tmp_path, text):
+    """This function checks that a damaged record means a fetch, not an error."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01")
+    record_path(path).write_text(text, "utf-8")
+    responses.calls.reset()
+
+    assert client.update_csv(path).empty
+    assert client.update_csv(path).empty
+    assert _methods() == ["ReadMetadata", "ReadDataset", "ReadMetadata"]
+
+
+@responses.activate
+def test_one_series_does_not_make_the_whole_file_current(client, tmp_path):
+    """This function checks that a call with filters after a release leaves the other series to be fetched."""
+    index = {"statistic": "CPM01C08"}
+    cube = load("dataset_cpm01_slice")["result"]
+    frame = to_tidy(cube, TableInfo.from_dict(cube))
+    # The file holds the rates of an earlier release, which ended in October.
+    held = frame[(frame["statistic"] == "CPM01C07") & (frame["period"] <= "202510")]
+    path = tmp_path / "cpi.csv"
+    write_frame(held, path, "csv")
+    write_record(path, (), extra={"cso_release": "2025-11-13T11:00:00+00:00"})
+    add_rpc(METADATA, "metadata_cpm01")
+    add_rpc(DATASET, _only(load("dataset_cpm01_slice"), "CPM01C08"))
+    client.update_csv(path, "CPM01", index)
+    responses.reset()
+    add_rpc(METADATA, "metadata_cpm01")
+    add_rpc(DATASET, "dataset_cpm01_slice")
+
+    changed = client.update_csv(path)
+
+    assert set(changed["statistic"]) == {"CPM01C07"}
+    assert set(changed["period"]) == {"202511", "202512"}
+    # Now the whole file holds the release; a series added to it keeps it so.
+    client.update_csv(path, "CPM01", index)
+    responses.calls.reset()
+    assert client.update_csv(path).empty
+    assert _methods() == ["ReadMetadata"]
+
+
+@responses.activate
+def test_a_time_filter_does_not_make_the_file_current(client, tmp_path):
+    """This function checks that a first run for some periods leaves the others to a later update."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01", {"time": MONTHS[:1]})
+    responses.calls.reset()
+
+    client.update_csv(path)
+
+    assert _methods() == ["ReadMetadata", "ReadDataset"]
+
+
+@responses.activate
+def test_a_cached_answer_keeps_its_own_release(tmp_path):
+    """This function checks that data cached before a release are not recorded as the new release."""
+    _release_first()
+    CSOClient(cache_dir=tmp_path / "cache").data("TST01")
+    _release_second()
+    path = tmp_path / "months.csv"
+    # The metadata are fresh, the data come from the cache.
+    CSOClient(cache_dir=tmp_path / "cache").update_csv(path, "TST01")
+    assert len(pd.read_csv(path)) == 1
+
+    assert CSOClient().update_csv(path)["period"].tolist() == MONTHS[1:]

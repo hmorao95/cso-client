@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `update_csv(path)` no longer calls a file up to date because of the time it
+  was last modified. Since 0.1.0 a CSV checked out from Git, copied by a tool
+  that sets a new time, extended with another series or written by
+  `to_csv(end=...)` after a release was reported as current without the
+  periods and revisions it lacked. The release a file holds is now kept next to
+  it, in `<path>.provenance.json`, with the file's hash; without a matching
+  record the table is fetched.
+
+**Stored CSVs:** nothing has to be deleted. Files written so far have no
+record, so the next `update_csv()` fetches each of them once, adds what is
+missing and writes the record. If you keep the CSV in Git, commit the record
+with it; without it every fresh checkout costs one more request.
+
 ### Changed
 
+- `update_csv()` writes a second file, `<path>.provenance.json`, next to the
+  CSV (see above).
 - `uv.lock` moves to wrapkit 0.11.8. The requirement stays
   `wrapkit>=0.11,<0.12`.
 

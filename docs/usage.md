@@ -112,8 +112,8 @@ in `period`; that includes a week 53 of a year that has 52 ISO weeks
 ## Incremental updates
 
 `update_csv()` keeps a tidy CSV of one table current. The first run writes the
-slice asked for. Later runs read the table's metadata first: if the CSO has
-not released the table since the file was last written, they stop there (one
+slice asked for. Later runs read the table's metadata first: if the file
+already holds the table's current release, they stop there (one
 request). Otherwise they re-check, per series, the periods from
 `lookback_days` (730, two years, by default) before the last stored date,
 append new periods and overwrite values the CSO has revised. Older history is
@@ -130,10 +130,17 @@ changed = client.update_csv("cpi.csv")  # later: the rows added or revised
 client.update_csv("cpi.csv", force=True)  # fetch even if not re-released
 ```
 
+Which release a file holds is written next to it, in `cpi.csv.provenance.json`,
+with the file's SHA-256. Keep the two files together, in Git as well. A CSV
+without that record (written by version 0.3.0 or earlier, or by `to_csv()`), or
+changed since it was recorded, is fetched at the next update and recorded then.
+The time the file was last modified plays no part, because a Git checkout or a
+copy resets it. A call with `filters` always fetches the slice it names.
+
 Files of tables with five-digit quarters, days such as `2010M01D01` or months
 such as `2022M1`, written by version 0.2.0 or earlier, have an empty `date` in
-those rows. The first later update that fetches the table fills them in, and
-counts those rows as revised once; pass `force=True` to do it now.
+those rows. The next update fills them in, and counts those rows as revised
+once.
 
 `new_observations(existing)` returns only the rows newer than each series'
 last period in `existing` (a tidy DataFrame or a CSV written by this

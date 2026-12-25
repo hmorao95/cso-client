@@ -16,6 +16,7 @@ table are kept in :attr:`cso.TableInfo.links`.
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import datetime as dt  # For release dates and the ``since`` date
+import hashlib  # For checking that a file is the one its record describes
 import json  # For the JSON-RPC request body and its log line
 import warnings  # For naming the periods a bound cannot place
 from collections.abc import Iterable  # For filter values that may be iterables
@@ -47,6 +48,10 @@ from wrapkit.incremental import (
 )
 from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
 from wrapkit.log import package_logger  # For the package logger
+from wrapkit.provenance import (
+    read_record,  # For the release a stored CSV holds
+    write_record,  # For recording it next to the CSV
+)
 
 from cso.exceptions import (
     BlockedError,  # For a web page instead of data
@@ -61,6 +66,7 @@ from cso.models import (
     RecentTable,  # For recently released tables
     SearchResult,  # For search hits
     TableInfo,  # For table metadata
+    api_datetime,  # For the release time of a data answer
 )
 from cso.periods import (
     frequency_of,  # For the time dimension's frequency
@@ -137,6 +143,8 @@ _FORMAT = {"type": "JSON-stat", "version": "2.0"}
 _THROTTLED = 429
 # How many codes an unknown-category error lists.
 _SHOWN_CODES = 8
+# The entry of a CSV's provenance record that names the release it holds.
+_RELEASE = "cso_release"
 
 # The package logger. As a library it only emits records; its NullHandler keeps
 # them silent until an application (or the CLI, see ``cso.cli``) attaches
@@ -626,7 +634,7 @@ class CSOClient(BaseClient):
             frame = to_tidy(dataset, info)
         else:
             info = self.metadata(table)
-            frame = self._slice(info, filters, start=start, end=end, last=last)
+            frame, _ = self._slice(info, filters, start=start, end=end, last=last)
         _log.info("Fetched %d observations of table %s", len(frame), info.code)
         if wide:
             frame = to_wide(frame, info, labels=labels)
@@ -641,7 +649,7 @@ class CSOClient(BaseClient):
         end: str | None = None,
         last: int | None = None,
         keep_undated: bool = False,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, str | None]:
         """
         This method fetches the slice of a table that the filters and bounds select.
 
@@ -655,7 +663,9 @@ class CSOClient(BaseClient):
                 whatever the bounds, instead of refusing or leaving them out.
 
         Returns:
-            The tidy frame (empty, with no request, when nothing is selected).
+            The tidy frame (empty, with no request, when nothing is selected),
+            and the release the data answer belongs to (see
+            :func:`_release_text`), ``None`` when unknown.
         """
         selection = resolve_filters(info, filters)
         bounds = _bounds(start, end)
@@ -670,9 +680,12 @@ class CSOClient(BaseClient):
             )
         if any(not codes for codes in selection.values()):
             _log.info("Nothing in table %s matches the filters", info.code)
-            return empty_tidy(dims_of(info))
+            return empty_tidy(dims_of(info)), None
         dataset = self.dataset_raw(info.code, selection)
-        return _filter_dates(to_tidy(dataset, info), bounds, keep_undated=keep_undated)
+        frame = to_tidy(dataset, info)
+        # The data's own release time: with a cache, the metadata can be newer.
+        release = _release_text(api_datetime(dataset.get("updated")))
+        return _filter_dates(frame, bounds, keep_undated=keep_undated), release
 
     def to_csv(  # ruff: ignore[too-many-parameters] - keyword-only options
         self,
@@ -797,7 +810,8 @@ class CSOClient(BaseClient):
         """
         stored = _load_existing(existing)
         info = self.metadata(_stored_table(stored, table))
-        return self._fetch_after(info, stored, filters, lookback_days=None)
+        fresh, _ = self._fetch_after(info, stored, filters, lookback_days=None)
+        return fresh
 
     def update_csv(
         self,
@@ -812,10 +826,10 @@ class CSOClient(BaseClient):
         This method incrementally updates a tidy CSV file of one table in place.
 
         The first run (file missing) writes the slice asked for. Later runs
-        read the table's metadata (one request) and, when the table has not
-        been released since the file was last written and no new ``filters``
-        are given, stop there. Otherwise they fetch, for each stored series,
-        the periods from ``lookback_days`` before its last stored date onwards
+        read the table's metadata (one request) and stop there when the file
+        holds the table's current release and no ``filters`` are given.
+        Otherwise they fetch, for each stored series, the periods from
+        ``lookback_days`` before its last stored date onwards
         and compare them with the file, since the CSO revises recent figures:
         new periods are appended and revised values (or labels and units)
         overwrite the stored ones; older history is kept as stored. Series not
@@ -829,6 +843,13 @@ class CSOClient(BaseClient):
         bytes on every run, and a stored file with other columns raises
         ``wrapkit.incremental.SchemaChangeError``.
 
+        The release a file holds is kept next to it, in the provenance record
+        ``<path>.provenance.json``, with the file's SHA-256. Keep the two
+        together (in Git, too). A file without a record (written by version
+        0.3.0 or earlier, or by :meth:`to_csv`), or changed since it was
+        recorded, is fetched. The file's modification time plays no part: a
+        Git checkout or a copy resets it.
+
         Args:
             path: The CSV file to create or update.
             table: The table; required on the first run, otherwise read from
@@ -838,8 +859,7 @@ class CSOClient(BaseClient):
             lookback_days: Days before each series' last stored date that are
                 re-checked for revisions (two years by default; ``0``
                 re-checks only the last stored period).
-            force: Fetch even when the table looks unchanged since the file
-                was written.
+            force: Fetch even when the file holds the table's current release.
 
         Returns:
             The rows newly added or revised (empty when the file was current).
@@ -854,11 +874,20 @@ class CSOClient(BaseClient):
         existed = csv_path.exists() and csv_path.stat().st_size > 0
         stored = _load_existing(csv_path if existed else None)
         info = self.metadata(_stored_table(stored, table))
-        if existed and not force and not filters and _unchanged_since(info, csv_path):
+        held = _held_release(csv_path)
+        current = held is not None and held == _release_text(info.updated)
+        if current and not force and not filters:
             _log.info("%s is already up to date (%s unchanged)", csv_path, info.code)
             return empty_tidy(dims_of(info))
         _check_columns(stored, info)
-        fresh = self._fetch_after(info, stored, filters, lookback_days=lookback_days)
+        fresh, release = self._fetch_after(
+            info, stored, filters, lookback_days=lookback_days
+        )
+        # The file as a whole holds the release fetched, unless only some of
+        # its series, or only some periods, were asked for.
+        whole = stored.empty or not filters or held == release
+        if info.time is not None and info.time.id in resolve_filters(info, filters):
+            whole = False
         dims = dims_of(info)
         keys = _key_columns(info)
         if fresh.empty and existed:
@@ -881,6 +910,8 @@ class CSOClient(BaseClient):
                 csv_path,
                 result.rows,
             )
+        if whole and release is not None and _held_release(csv_path) != release:
+            write_record(csv_path, (), rows=result.rows, extra={_RELEASE: release})
         return result.changes
 
     def _fetch_after(
@@ -890,7 +921,7 @@ class CSOClient(BaseClient):
         filters: Mapping[str, Any] | None,
         *,
         lookback_days: int | None,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, str | None]:
         """
         This method fetches the slice, keeping rows past each stored series' cutoff.
 
@@ -913,8 +944,8 @@ class CSOClient(BaseClient):
                 strictly-newer cutoff.
 
         Returns:
-            The fetched rows past each series' cutoff, in the tidy shape.
-
+            The fetched rows past each series' cutoff, in the tidy shape, and
+            the release they belong to (see :meth:`_slice`).
         """
         wanted = filters or _stored_filters(info, stored)
         series = _series_columns(info)
@@ -925,7 +956,7 @@ class CSOClient(BaseClient):
         start = None
         if last_seen and not filters:
             start = (min(last_seen.values()) - window).date().isoformat()
-        fresh = self._slice(info, wanted, start=start, keep_undated=True)
+        fresh, release = self._slice(info, wanted, start=start, keep_undated=True)
         undated = fresh[fresh["date"].isna()]
         if lookback_days is None and not undated.empty and not stored.empty:
             keys = _key_columns(info)
@@ -940,7 +971,7 @@ class CSOClient(BaseClient):
             )
             fresh = fresh[(cutoff.isna() | after | fresh["date"].isna()).to_numpy()]
         _log.debug("%d observations past the stored cutoff", len(fresh))
-        return fresh.reset_index(drop=True)
+        return fresh.reset_index(drop=True), release
 
 
 # --------------------------------------------------------------------------- #
@@ -1484,25 +1515,45 @@ def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str
     return filters
 
 
-def _unchanged_since(info: TableInfo, path: Path) -> bool:
+def _release_text(updated: dt.datetime | None) -> str | None:
     """
-    This function tells whether a table was last released before a file was written.
+    This function spells a release time one way, to store and compare it.
 
     Args:
-        info: The table's metadata.
-        path: The file.
+        updated: The release time (one without a zone is read as UTC), or
+            ``None``.
 
     Returns:
-        ``True`` when the table's ``updated`` time is before the file's
-        modification time.
+        The time as ISO text, or ``None`` when it is unknown.
     """
-    if info.updated is None:
-        return False
-    updated = info.updated
+    if updated is None:
+        return None
     if updated.tzinfo is None:
         updated = updated.replace(tzinfo=dt.UTC)
-    written = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
-    return updated < written
+    return updated.isoformat()
+
+
+def _held_release(path: Path) -> str | None:
+    """
+    This function tells which release of its table a stored CSV holds.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The release (see :func:`_release_text`) in the file's provenance
+        record; ``None`` without a readable record, or when the file is not
+        the one the record describes.
+    """
+    try:
+        record = read_record(path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return None
+    release = record.extra.get(_RELEASE)
+    if record.file_sha256 != digest or not isinstance(release, str):
+        return None
+    return release
 
 
 def _check_columns(stored: pd.DataFrame, info: TableInfo) -> None:
