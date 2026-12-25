@@ -806,7 +806,9 @@ class CSOClient(BaseClient):
 
         For each series (one combination of statistic and classification
         codes) the latest stored period is the cutoff and only later periods
-        are returned; series absent from ``existing`` come in full. A period
+        are returned. Without ``filters`` only the series ``existing`` holds
+        are checked; a series that ``filters`` name and ``existing`` lacks
+        comes in full. A period
         whose code has no known date is returned when ``existing`` does not
         hold it. Unlike :meth:`update_csv`, revised older values are not
         looked for.
@@ -816,7 +818,7 @@ class CSOClient(BaseClient):
                 one table.
             table: The table; read from ``existing`` when ``None``.
             filters: The slice to check (see :meth:`data`); by default the
-                codes ``existing`` holds.
+                series ``existing`` holds.
 
         Returns:
             Only the new rows, in the tidy shape.
@@ -845,8 +847,9 @@ class CSOClient(BaseClient):
         ``lookback_days`` before its last stored date onwards
         and compare them with the file, since the CSO revises recent figures:
         new periods are appended and revised values (or labels and units)
-        overwrite the stored ones; older history is kept as stored. Series not
-        yet in the file are added in full. Periods whose code has no known
+        overwrite the stored ones; older history is kept as stored. Series that
+        ``filters`` name and the file lacks are added in full; without
+        ``filters`` no series is added. Periods whose code has no known
         date are compared on every fetch. A file that holds rows without a
         date for periods that can be dated (written by version 0.2.0 or
         earlier) is fetched once in full to fill the dates in; those rows
@@ -867,7 +870,7 @@ class CSOClient(BaseClient):
             path: The CSV file to create or update.
             table: The table; required on the first run, otherwise read from
                 the file.
-            filters: The slice (see :meth:`data`); by default the codes the
+            filters: The slice (see :meth:`data`); by default the series the
                 file already holds.
             lookback_days: Days before each series' last stored date that are
                 re-checked for revisions (two years by default; ``0``
@@ -941,8 +944,9 @@ class CSOClient(BaseClient):
         The cutoff is the latest date ``stored`` holds for the series. With
         ``lookback_days=None`` only rows strictly after it are kept; otherwise
         rows on or after ``lookback_days`` before it, so revised values can be
-        compared. Series absent from ``stored`` are kept in full. When every
-        series is stored, the fetch starts at the earliest cutoff. Rows
+        compared. Without ``filters`` only the series ``stored`` holds are
+        fetched, from the earliest cutoff on; with them, series absent from
+        ``stored`` are kept in full. Rows
         without a date have no place around a cutoff: they are all kept, or,
         with ``lookback_days=None``, those whose period is not stored.
         Stored rows without a date whose period can be dated take that date
@@ -952,7 +956,7 @@ class CSOClient(BaseClient):
         Args:
             info: The table's metadata.
             stored: The stored rows of this table (possibly empty).
-            filters: The slice; the stored codes when ``None``.
+            filters: The slice; the stored series when ``None``.
             lookback_days: Days re-checked before the cutoff, or ``None`` for a
                 strictly-newer cutoff.
 
@@ -970,11 +974,16 @@ class CSOClient(BaseClient):
         if last_seen and not filters:
             start = (min(last_seen.values()) - window).date().isoformat()
         fresh, release = self._slice(info, wanted, start=start, keep_undated=True)
+        if not filters and not stored.empty and not fresh.empty:
+            # The service answers with every combination of the stored codes; the
+            # file may hold only some of them.
+            held = _series_key(fresh, series).isin(_series_key(stored, series))
+            fresh = fresh[held.to_numpy()].reset_index(drop=True)
         undated = fresh[fresh["date"].isna()]
         if lookback_days is None and not undated.empty and not stored.empty:
             keys = _key_columns(info)
-            held = _series_key(undated, keys).isin(_series_key(stored, keys))
-            fresh = fresh.drop(index=undated.index[held.to_numpy()])
+            known = _series_key(undated, keys).isin(_series_key(stored, keys))
+            fresh = fresh.drop(index=undated.index[known.to_numpy()])
         if not fresh.empty and last_seen:
             cutoff = pd.to_datetime(_series_key(fresh, series).map(last_seen))
             after = (
@@ -1517,7 +1526,8 @@ def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str
     This function rebuilds the filters of a stored slice from the codes it holds.
 
     A slice fetched with filters is the cross product of the chosen codes, so
-    the stored codes of each dimension give it back.
+    the stored codes of each dimension give it back. A file filled by several
+    calls may hold only some of the combinations: the caller drops the others.
 
     Args:
         info: The table's metadata.

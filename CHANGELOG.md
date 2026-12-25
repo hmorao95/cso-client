@@ -22,11 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   challenge, a block or maintenance". A request whose address would be longer
   than 2,000 characters is now sent as a POST with the same body. If the
   service still refuses the length (HTTP 413 or 414), a `CSOHTTPError` says so.
+- `update_csv(path)` and `new_observations(path)` without `filters` no longer
+  add series nobody asked for. When a file held two slices (say the index for
+  all items and the inflation rate for food), they also fetched the other
+  combinations of those codes (since 0.1.0), and `update_csv` stored only their
+  last two years. Now only the series in the file are updated.
 
-**Stored CSVs:** nothing has to be deleted. Files written so far have no
-record, so the next `update_csv()` fetches each of them once, adds what is
-missing and writes the record. If you keep the CSV in Git, commit the record
-with it; without it every fresh checkout costs one more request.
+**Stored CSVs:**
+
+- Files written so far have no release record, so the next `update_csv()`
+  fetches each of them once, adds what is missing and writes the record. If you
+  keep the CSV in Git, commit the record with it; without it every fresh
+  checkout costs one more request.
+- A file that was filled by calls with different `filters` and then updated
+  without any may hold series that begin about two years before that update.
+  Fetching them again with `filters` does not complete them, because they count
+  as stored. Delete their rows if you do not want them. To complete them, run
+  `update_csv(path, force=True, lookback_days=40000)` once, which fetches the
+  whole history (over a hundred years) of every series in the file.
 
 ### Changed
 

@@ -484,3 +484,47 @@ def test_a_cached_answer_keeps_its_own_release(tmp_path):
     assert len(pd.read_csv(path)) == 1
 
     assert CSOClient().update_csv(path)["period"].tolist() == MONTHS[1:]
+
+
+# --------------------------------------------------------------------------- #
+# Files with several slices
+# --------------------------------------------------------------------------- #
+
+
+def _two_slices(client):
+    """This function returns the index for all items and the rate for food: two of four combinations."""
+    frame = client.data("CPM01", CPI_FILTERS)
+    pair = frame["statistic"] + " " + frame["commodity_group"]
+    return frame[pair.isin(["CPM01C08 -", "CPM01C07 01"])]
+
+
+@responses.activate
+def test_only_stored_combinations_are_updated(client, tmp_path):
+    """This function checks that a file with two slices does not gain the other combinations of their codes."""
+    add_rpc(METADATA, "metadata_cpm01")
+    add_rpc(DATASET, "dataset_cpm01_slice")
+    held = _two_slices(client)
+    path = tmp_path / "cpi.csv"
+    held[held["period"] < "202512"].to_csv(path, index=False)
+
+    assert len(client.new_observations(path)) == 2
+    changed = client.update_csv(path, lookback_days=31)
+
+    assert changed["period"].tolist() == ["202512", "202512"]
+    stored = pd.read_csv(path, dtype={"commodity_group": str})
+    series = stored.groupby(["statistic", "commodity_group"]).size()
+    assert series.to_dict() == {("CPM01C07", "01"): 6, ("CPM01C08", "-"): 6}
+
+
+@responses.activate
+def test_a_combination_named_in_filters_is_added_in_full(client, tmp_path):
+    """This function checks that a series missing from the file comes with its whole history when asked for."""
+    add_rpc(METADATA, "metadata_cpm01")
+    add_rpc(DATASET, "dataset_cpm01_slice")
+    path = tmp_path / "cpi.csv"
+    _two_slices(client).to_csv(path, index=False)
+
+    changed = client.update_csv(path, "CPM01", CPI_FILTERS, lookback_days=31)
+
+    assert len(changed) == 12
+    assert set(changed["period"]) == {f"2025{month:02d}" for month in range(7, 13)}
