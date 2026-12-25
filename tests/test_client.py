@@ -135,6 +135,26 @@ def test_recent_tables(client):
 
 
 @responses.activate
+def test_a_release_before_ten_is_listed_in_its_place(client):
+    """This function checks that an hour without a leading zero is read, so the list stays newest first."""
+    data = load("collection_recent")
+    items = data["result"]["link"]["item"]
+    stamps = [
+        "2026-12-09T11:00:00.000Z",
+        "2026-12-11T9:48:15.267Z",
+        "2026-12-10T11:00:00Z",
+    ]
+    for item, stamp in zip(items, stamps, strict=True):
+        item["updated"] = stamp
+    add_rpc(COLLECTION, data)
+
+    tables = client.recent_tables("2026-12-09")
+
+    assert tables[0].code == items[1]["extension"]["matrix"]
+    assert tables[0].updated == dt.datetime(2026, 12, 11, 9, 48, 15, 267000, dt.UTC)
+
+
+@responses.activate
 def test_recent_frame_default_week(client):
     """This function checks that by default the last seven days are asked for."""
     add_rpc(COLLECTION, "collection_recent")

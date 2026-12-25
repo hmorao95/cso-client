@@ -404,6 +404,18 @@ def test_a_file_without_a_record_is_fetched_once(client, tmp_path):
 
 
 @responses.activate
+def test_a_release_before_ten_is_recognised(client, tmp_path):
+    """This function checks that a file is called current when the hour of the release has one digit."""
+    add_periods("TLIST(M1)", MONTHS, [1.0, 2.0, 3.0], updated="2026-09-08T9:48:15.267Z")
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01")
+    responses.calls.reset()
+
+    assert client.update_csv(path).empty
+    assert _methods() == ["ReadMetadata"]
+
+
+@responses.activate
 def test_an_edited_file_is_fetched(client, tmp_path):
     """This function checks that a file changed since it was recorded is not called current."""
     _release_second()

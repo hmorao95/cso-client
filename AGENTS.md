@@ -192,7 +192,8 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   (category `index` and `label`; the statistic also has `unit` with `label`,
   `decimals`, `position`), `role` (`metric: ["STATISTIC"]`, `time:
   ["TLIST(M1)"]`), `value` (dense list, `null` for missing: 110 of 240 in
-  `MSA03`), `updated` (`2026-01-15T11:00:00.000Z`), `note` (BBCode
+  `MSA03`), `updated` (`2026-01-15T11:00:00.000Z`; an hour before ten has one
+  digit, as in `2026-09-08T9:48:15.267Z` for `CVS44`), `note` (BBCode
   `[url=...]`, `[b]`), `href` (the PX link), `link.alternate` (CSV 1.0,
   JSON-stat 2.0 and 1.0, XLSX 2007) and `extension` (`matrix`, `language`,
   `contact` with a named statistician, `subject`, `product`, `copyright`,

@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all items and the inflation rate for food), they also fetched the other
   combinations of those codes (since 0.1.0), and `update_csv` stored only their
   last two years. Now only the series in the file are updated.
+- A table released before ten in the morning has its release time again. The
+  service writes such an hour with one digit (`2026-09-08T9:48:15.267Z`), which
+  could not be read: `updated` was empty, `recent_tables()` listed the table
+  last instead of in order, and `update_csv()` downloaded it on every run.
 
 **Stored CSVs:**
 
