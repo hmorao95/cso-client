@@ -114,16 +114,17 @@ in `period`; that includes a week 53 of a year that has 52 ISO weeks
 
 `update_csv()` keeps a tidy CSV of one table current. The first run writes the
 slice asked for. Later runs read the table's metadata first: if the file
-already holds the table's current release, they stop there (one
-request). Otherwise they re-check, per series, the periods from
-`lookback_days` (730, two years, by default) before the last stored date,
-append new periods and overwrite values the CSO has revised. Older history is
-kept as stored. Without `filters`, only the series the file already holds are
-updated; a series that `filters` name and the file lacks is added in full. If
-nothing changed, the file is not touched. The update is wrapkit's
-`update_frame`: the file is sorted by the table's dimensions and date and has
-the same bytes on every run, and a stored file with other columns raises
-`wrapkit.incremental.SchemaChangeError` instead of being rewritten.
+already holds the table's current release, they stop there (one request).
+Otherwise they re-check, per series, the periods from `lookback_days` (730, two
+years, by default) before the last stored date (or before today, for
+projections of later years), append new periods and overwrite values the CSO
+has revised. Older history is kept as stored. Without `filters`, only the
+series the file already holds are updated; a series that `filters` name and the
+file lacks is added in full. If nothing changed, the file is not touched. The
+update is wrapkit's `update_frame`: the file is sorted by the table's
+dimensions and date and has the same bytes on every run, and a stored file with
+other columns raises `wrapkit.incremental.SchemaChangeError` instead of being
+rewritten.
 
 ```python
 client = CSOClient()

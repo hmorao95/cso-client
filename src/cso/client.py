@@ -844,7 +844,8 @@ class CSOClient(BaseClient):
         read the table's metadata (one request) and stop there when the file
         holds the table's current release and no ``filters`` are given.
         Otherwise they fetch, for each stored series, the periods from
-        ``lookback_days`` before its last stored date onwards
+        ``lookback_days`` before its last stored date (before today, when the
+        file holds projections for later dates) onwards
         and compare them with the file, since the CSO revises recent figures:
         new periods are appended and revised values (or labels and units)
         overwrite the stored ones; older history is kept as stored. Series that
@@ -872,9 +873,10 @@ class CSOClient(BaseClient):
                 the file.
             filters: The slice (see :meth:`data`); by default the series the
                 file already holds.
-            lookback_days: Days before each series' last stored date that are
-                re-checked for revisions (two years by default; ``0``
-                re-checks only the last stored period).
+            lookback_days: Days before each series' last stored date, or
+                before today if that is earlier, that are re-checked for
+                revisions (two years by default; ``0`` re-checks only the last
+                stored period).
             force: Fetch even when the file holds the table's current release.
 
         Returns:
@@ -943,8 +945,8 @@ class CSOClient(BaseClient):
 
         The cutoff is the latest date ``stored`` holds for the series. With
         ``lookback_days=None`` only rows strictly after it are kept; otherwise
-        rows on or after ``lookback_days`` before it, so revised values can be
-        compared. Without ``filters`` only the series ``stored`` holds are
+        rows on or after ``lookback_days`` before it (or before today, when
+        that is earlier), so revised values can be compared. Without ``filters`` only the series ``stored`` holds are
         fetched, from the earliest cutoff on; with them, series absent from
         ``stored`` are kept in full. Rows
         without a date have no place around a cutoff: they are all kept, or,
@@ -969,6 +971,11 @@ class CSOClient(BaseClient):
         if "period" not in stored.columns:
             stored = stored.assign(period="")
         last_seen = _last_dates(info, stored, date_periods=lookback_days is None)
+        if lookback_days is not None:
+            # A projection is dated years ahead: count back from today instead,
+            # or a new one would replace only the last years of the stored one.
+            today = pd.Timestamp(dt.datetime.now(dt.UTC).date())
+            last_seen = {key: min(last, today) for key, last in last_seen.items()}
         window = pd.Timedelta(days=lookback_days or 0)
         start = None
         if last_seen and not filters:

@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all items and the inflation rate for food), they also fetched the other
   combinations of those codes (since 0.1.0), and `update_csv` stored only their
   last two years. Now only the series in the file are updated.
+- `update_csv()` replaces a whole projection when the CSO publishes a new one.
+  The look-back was counted from the last stored date: in a table that ran to
+  2057, only the values from 2055 on would be compared, and the file would mix
+  the old projection with the end of the new one. It is now counted from today
+  when the last stored date lies in the future.
 - A table released before ten in the morning has its release time again. The
   service writes such an hour with one digit (`2026-09-08T9:48:15.267Z`), which
   could not be read: `updated` was empty, `recent_tables()` listed the table
@@ -49,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as stored. Delete their rows if you do not want them. To complete them, run
   `update_csv(path, force=True, lookback_days=40000)` once, which fetches the
   whole history (over a hundred years) of every series in the file.
+- A file with projections that was updated after the CSO published new ones may
+  mix the two. The next `update_csv()` replaces everything from two years ago
+  on; for a projection with an earlier base year, use the same call with
+  `lookback_days=40000`.
 
 ### Changed
 

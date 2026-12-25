@@ -292,7 +292,7 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   supported, read it from an environment variable; never commit, log or cache
   it.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
-- **Imports**: fire is imported lazily (inside wrapkit's `run`) on purpose.
+- **Imports**: only `cso.cli` imports fire, so `import cso` does not load it.
 
 ## Writing for human readers
 
@@ -330,7 +330,8 @@ them. Write for those readers.
   trimmed answers recorded in `tests/fixtures/` (sources in its
   `NOTICE.md`). Register routes through
   `tests/conftest.py`'s `add_rpc` (which matches the JSON-RPC method, and the
-  table if given, inside the `data` parameter) and `add_cpi`; unregistered
+  table if given, in a GET's `data` parameter or a POST's body) and `add_cpi`;
+  unregistered
   requests fail the test. `body_of` decodes what a request sent.
 - A test that needs another answer edits a `load()`ed fixture in memory; to
   add a fixture, record a small real answer of a CSO-copyright table, trim

@@ -2,6 +2,7 @@
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+import datetime as dt  # For the current year
 import shutil  # For copying a stored file
 
 import pandas as pd  # For reading the updated CSV
@@ -540,3 +541,21 @@ def test_a_combination_named_in_filters_is_added_in_full(client, tmp_path):
 
     assert len(changed) == 12
     assert set(changed["period"]) == {f"2025{month:02d}" for month in range(7, 13)}
+
+
+@responses.activate
+def test_a_projection_is_checked_from_today(client, tmp_path):
+    """This function checks that the look-back of a table with future periods starts from today, not from the last one."""
+    years = [str(year) for year in range(2020, 2101)]
+    add_periods("TLIST(A1)", years, [1.0] * len(years), updated=FIRST)
+    path = tmp_path / "projection.csv"
+    client.update_csv(path, "TST01")
+    responses.reset()
+    add_periods("TLIST(A1)", years, [2.0] * len(years), updated=SECOND)
+
+    changed = client.update_csv(path)
+
+    # The whole projection is new, not only its last two years.
+    this_year = dt.datetime.now(dt.UTC).year
+    assert {str(year) for year in range(this_year, 2101)} <= set(changed["period"])
+    assert "2020" not in set(changed["period"])
