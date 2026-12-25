@@ -10,8 +10,8 @@ when that would make the address too long), and returns typed models or tidy
 Why JSON-RPC and not the RESTful URLs: only JSON-RPC filters a table on the
 server (a slice of ``CPM01`` is 1.3 kB, the whole table 344 kB), and only
 JSON-RPC offers the full-text table search. A call is retried, throttled and
-cached like any other request. The RESTful download links of a
-table are kept in :attr:`cso.TableInfo.links`.
+cached like any other request. The RESTful download links of a table are kept
+in :attr:`cso.TableInfo.links`.
 """
 
 from __future__ import annotations  # For postponed evaluation of annotations
@@ -696,7 +696,6 @@ class CSOClient(BaseClient):
             return empty_tidy(dims_of(info)), None
         dataset = self.dataset_raw(info.code, selection)
         frame = to_tidy(dataset, info)
-        # The data's own release time: with a cache, the metadata can be newer.
         release = _release_text(api_datetime(dataset.get("updated")))
         return _filter_dates(frame, bounds, keep_undated=keep_undated), release
 
@@ -808,10 +807,9 @@ class CSOClient(BaseClient):
         codes) the latest stored period is the cutoff and only later periods
         are returned. Without ``filters`` only the series ``existing`` holds
         are checked; a series that ``filters`` name and ``existing`` lacks
-        comes in full. A period
-        whose code has no known date is returned when ``existing`` does not
-        hold it. Unlike :meth:`update_csv`, revised older values are not
-        looked for.
+        comes in full. A period whose code has no known date is returned when
+        ``existing`` does not hold it. Unlike :meth:`update_csv`, revised older
+        values are not looked for.
 
         Args:
             existing: A tidy DataFrame or a CSV written by this library, for
@@ -840,24 +838,23 @@ class CSOClient(BaseClient):
         """
         This method incrementally updates a tidy CSV file of one table in place.
 
-        The first run (file missing) writes the slice asked for. Later runs
-        read the table's metadata (one request) and stop there when the file
-        holds the table's current release and no ``filters`` are given.
-        Otherwise they fetch, for each stored series, the periods from
-        ``lookback_days`` before its last stored date (before today, when the
-        file holds projections for later dates) onwards
-        and compare them with the file, since the CSO revises recent figures:
-        new periods are appended and revised values (or labels and units)
-        overwrite the stored ones; older history is kept as stored. Series that
-        ``filters`` name and the file lacks are added in full; without
-        ``filters`` no series is added. Periods whose code has no known
-        date are compared on every fetch. A file that holds rows without a
-        date for periods that can be dated (written by version 0.2.0 or
-        earlier) is fetched once in full to fill the dates in; those rows
-        count as revised. The file is left untouched when
-        nothing is new or revised. The update is wrapkit's ``update_frame``:
-        the file is sorted by the table's dimensions and date and has the same
-        bytes on every run, and a stored file with other columns raises
+        The first run (file missing) writes the slice asked for. Later runs read
+        the table's metadata (one request) and stop there when the file holds
+        the table's current release and no ``filters`` are given. Otherwise they
+        fetch, for each stored series, the periods from ``lookback_days`` before
+        its last stored date (before today, when the file holds projections for
+        later dates) onwards and compare them with the file, since the CSO
+        revises recent figures: new periods are appended and revised values (or
+        labels and units) overwrite the stored ones; older history is kept as
+        stored. Series that ``filters`` name and the file lacks are added in
+        full; without ``filters`` no series is added. Periods whose code has no
+        known date are compared on every fetch. A file that holds rows without a
+        date for periods that can be dated (written by version 0.2.0 or earlier)
+        is fetched once in full to fill the dates in; those rows count as
+        revised. The file is left untouched when nothing is new or revised. The
+        update is wrapkit's ``update_frame``: the file is sorted by the table's
+        dimensions and date and has the same bytes on every run, and a stored
+        file with other columns raises
         ``wrapkit.incremental.SchemaChangeError``.
 
         The release a file holds is kept next to it, in the provenance record
@@ -892,8 +889,8 @@ class CSOClient(BaseClient):
         existed = csv_path.exists() and csv_path.stat().st_size > 0
         stored = _load_existing(csv_path if existed else None)
         info = self.metadata(_stored_table(stored, table))
-        held = _held_release(csv_path)
-        current = held is not None and held == _release_text(info.updated)
+        latest, held = _release_text(info.updated), _held_release(csv_path)
+        current = held is not None and held == latest
         if current and not force and not filters:
             _log.info("%s is already up to date (%s unchanged)", csv_path, info.code)
             return empty_tidy(dims_of(info))
@@ -902,8 +899,10 @@ class CSOClient(BaseClient):
             info, stored, filters, lookback_days=lookback_days
         )
         # The file as a whole holds the release fetched, unless only some of
-        # its series, or only some periods, were asked for.
-        whole = stored.empty or not filters or held == release
+        # its series, or only some periods, were asked for. The metadata, which
+        # list the periods to ask for, must be of the same release: with a
+        # cache, either answer can be older than the other.
+        whole = release == latest and (stored.empty or not filters or current)
         if info.time is not None and info.time.id in resolve_filters(info, filters):
             whole = False
         dims = dims_of(info)
@@ -945,15 +944,15 @@ class CSOClient(BaseClient):
 
         The cutoff is the latest date ``stored`` holds for the series. With
         ``lookback_days=None`` only rows strictly after it are kept; otherwise
-        rows on or after ``lookback_days`` before it (or before today, when
-        that is earlier), so revised values can be compared. Without ``filters`` only the series ``stored`` holds are
-        fetched, from the earliest cutoff on; with them, series absent from
-        ``stored`` are kept in full. Rows
-        without a date have no place around a cutoff: they are all kept, or,
-        with ``lookback_days=None``, those whose period is not stored.
-        Stored rows without a date whose period can be dated take that date
-        with ``lookback_days=None``; otherwise there is then no cutoff, so
-        the caller can fill in their dates.
+        rows on or after ``lookback_days`` before it (or before today, when that
+        is earlier), so revised values can be compared. Without ``filters`` only
+        the series ``stored`` holds are fetched, from the earliest cutoff on;
+        with them, series absent from ``stored`` are kept in full. Rows without
+        a date have no place around a cutoff: they are all kept, or, with
+        ``lookback_days=None``, those whose period is not stored. Stored rows
+        without a date whose period can be dated take that date with
+        ``lookback_days=None``; otherwise there is then no cutoff, so the caller
+        can fill in their dates.
 
         Args:
             info: The table's metadata.

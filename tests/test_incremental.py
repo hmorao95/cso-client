@@ -499,6 +499,26 @@ def test_a_cached_answer_keeps_its_own_release(tmp_path):
     assert CSOClient().update_csv(path)["period"].tolist() == MONTHS[1:]
 
 
+@responses.activate
+def test_cached_metadata_do_not_make_the_file_current(tmp_path):
+    """This function checks that periods asked for from metadata older than the data are not all there is."""
+    _release_first()
+    path = tmp_path / "months.csv"
+    cached = CSOClient(cache_dir=tmp_path / "cache")
+    cached.to_csv(path, "TST01")
+    cached.metadata("TST01")
+    _release_second()
+    # The time codes come from the cached metadata, which end in October.
+    cached.update_csv(path)
+    asked = body_of(responses.calls[-1].request)["params"]["dimension"]
+    assert asked["TLIST(M1)"]["category"]["index"] == MONTHS[:1]
+    responses.calls.reset()
+
+    CSOClient().update_csv(path)
+
+    assert _methods() == ["ReadMetadata", "ReadDataset"]
+
+
 # --------------------------------------------------------------------------- #
 # Files with several slices
 # --------------------------------------------------------------------------- #
