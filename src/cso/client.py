@@ -3,13 +3,14 @@ This module provides the HTTP client for the Central Statistics Office (CSO) Ire
 
 The public entry point is :class:`CSOClient`. It speaks PxStat's JSON-RPC
 interface (``https://ws.cso.ie/public/api.jsonrpc``), sending each call as a
-GET request with the JSON-RPC body in the ``data`` parameter, and returns
-typed models or tidy :class:`pandas.DataFrame` objects.
+GET request with the JSON-RPC body in the ``data`` parameter (or as a POST
+when that would make the address too long), and returns typed models or tidy
+:class:`pandas.DataFrame` objects.
 
 Why JSON-RPC and not the RESTful URLs: only JSON-RPC filters a table on the
 server (a slice of ``CPM01`` is 1.3 kB, the whole table 344 kB), and only
-JSON-RPC offers the full-text table search. Sent as GET, a call is retried,
-throttled and cached like any other request. The RESTful download links of a
+JSON-RPC offers the full-text table search. A call is retried, throttled and
+cached like any other request. The RESTful download links of a
 table are kept in :attr:`cso.TableInfo.links`.
 """
 
@@ -28,6 +29,7 @@ from typing import (
     Literal,  # For the ``as_polars`` overload flags
     overload,  # For the pandas and polars signatures of ``data``
 )
+from urllib.parse import urlencode  # For the length a request's address would have
 
 import pandas as pd  # For the data frames every query returns
 from wrapkit.client import BaseClient  # For the shared HTTP client base
@@ -141,6 +143,13 @@ _CUBE_METHODS = frozenset({_METADATA, _DATASET})
 _FORMAT = {"type": "JSON-stat", "version": "2.0"}
 
 _THROTTLED = 429
+# The body or the address is longer than the service takes.
+_TOO_LONG = frozenset({413, 414})
+# A call whose address would be longer is sent as a POST. The CSO names no
+# limit; it refused an address of 47,371 characters (HTTP 414, 25 December
+# 2026). 2,000 is under the usual defaults of web servers (IIS takes a query of
+# 2,048 characters, nginx a request line of 8 kB).
+_LONGEST_ADDRESS = 2000
 # How many codes an unknown-category error lists.
 _SHOWN_CODES = 8
 # The entry of a CSV's provenance record that names the release it holds.
@@ -265,17 +274,17 @@ class CSOClient(BaseClient):
         body: object = None,
     ) -> None:
         """
-        This method logs a call at DEBUG as ``GET <JSON-RPC method> <its params>``.
+        This method logs a call at DEBUG as ``GET`` (or ``POST``) ``<JSON-RPC method> <its params>``.
 
         Args:
             method: The HTTP method.
             label: The full JSON-RPC method (``call`` passes it as
                 ``log_label``).
-            pairs: The query parameters: the JSON-RPC body in ``data``.
-            body: Unused: a GET has no body.
+            pairs: The query parameters of a GET: the JSON-RPC body in ``data``.
+            body: The JSON-RPC body of a POST.
         """
-        del body
-        params = json.loads(dict(pairs)["data"])["params"]
+        request = body if isinstance(body, dict) else json.loads(dict(pairs)["data"])
+        params = request["params"]
         self.logger.debug(
             "%s %s %s", method, label, json.dumps(params, ensure_ascii=False)
         )
@@ -319,7 +328,9 @@ class CSOClient(BaseClient):
         This method calls a JSON-RPC method (or reads the cache) and returns its result.
 
         The request is a GET with the JSON-RPC body in the ``data`` query
-        parameter, which PxStat accepts like a POST.
+        parameter, which PxStat accepts like a POST. When that would make the
+        address longer than 2,000 characters (thousands of time codes, say),
+        the same body is sent as a POST.
 
         Args:
             method: The method, such as ``PxStat.Data.Cube_API.ReadDataset``.
@@ -338,11 +349,13 @@ class CSOClient(BaseClient):
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _check and _result_of
         body = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
         query = [("data", json.dumps(body, ensure_ascii=False, separators=(",", ":")))]
+        fits = len(f"{self.base_url}?{urlencode(query)}") <= _LONGEST_ADDRESS
         # Only answers that found something are cached (see ``_cacheable``).
         response = self._send(
-            "GET",
+            "GET" if fits else "POST",
             self.base_url,
-            params=query,
+            params=query if fits else None,
+            json=None if fits else body,
             label=method.rsplit(".", 1)[-1],
             log_label=method,
             cache=True,
@@ -1021,9 +1034,16 @@ def _check_status(response: requests.Response, url: str) -> None:
     Raises:
         CSOThrottledError: On HTTP 429.
         BlockedError: If the body is a web page (a bot challenge, a firewall
-            block or a maintenance page), whatever the status.
-        CSOHTTPError: On any other failure status.
+            block or a maintenance page), whatever the status but 413 and 414.
+        CSOHTTPError: On any other failure status; for 413 and 414 it says
+            that the selection is too long.
     """
+    if response.status_code in _TOO_LONG:
+        msg = (
+            "the selection is too long for the service. Name fewer categories "
+            "or periods, or fetch the whole table and cut it afterwards."
+        )
+        raise CSOHTTPError(response.status_code, url, msg)
     text = response.text or ""
     if text.lstrip()[:1] == "<" or "html" in response.headers.get("Content-Type", ""):
         msg = (

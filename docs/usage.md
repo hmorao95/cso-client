@@ -62,7 +62,8 @@ request. With filters, bounds or `last`, the client first reads the table's
 metadata (one request) to check the filters and turn the bounds into time
 codes, then fetches only that slice: the CSO filters on the server, so a
 slice of a large table stays small. Because of the throttle (below), the
-second request waits about 20 seconds.
+second request waits about 20 seconds. A selection with many codes (a daily
+table over several years) is sent as a POST instead of in the address.
 
 ## Tidy output
 
@@ -248,5 +249,6 @@ Every package error derives from `cso.CSOError`. An unknown table raises
 `cso.CSORPCError` (with `.method`, `.code` and `.message`); any other refused
 request `cso.CSOHTTPError` (with `status_code`, `url` and the body's text in
 `detail`), and `cso.CSOThrottledError` when the throttle refuses it.
-`cso.BlockedError` means a web page came back instead of data. Unknown
+A selection the service finds too long (HTTP 413 or 414) is a `CSOHTTPError`
+too. `cso.BlockedError` means a web page came back instead of data. Unknown
 dimensions, categories or bounds raise `ValueError`.

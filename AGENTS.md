@@ -163,6 +163,11 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   (verified: 200, `application/json`, the same values for the same slice). The client uses GET, so
   `BaseClient._send` (wrapkit's retries and throttle) and the disk cache
   apply as for any REST API.
+- A GET of 47,371 characters (the days of `NGSD01` since 2020) got HTTP 414
+  with a web page (25 December 2026); the longest address the service takes is
+  not known. `call` therefore sends a body whose address would exceed 2,000
+  characters as a POST (`_LONGEST_ADDRESS`). A POST has been checked live on a
+  small slice only.
 - Chosen over the RESTful URLs (`https://ws.cso.ie/public/api.restful/
   PxStat.Data.Cube_API.ReadDataset/{table}/{format}/{version}/{lang}`)
   because only JSON-RPC (a) filters a table on the server, by dimension and

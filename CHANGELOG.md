@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   periods and revisions it lacked. The release a file holds is now kept next to
   it, in `<path>.provenance.json`, with the file's hash; without a matching
   record the table is fetched.
+- `data()`, the exports and `update_csv()` work on daily tables with a long
+  span. The code of every period travelled in the address of the request, so
+  `data("NGSD01", start="2020")` was refused (HTTP 414) and reported as "a bot
+  challenge, a block or maintenance". A request whose address would be longer
+  than 2,000 characters is now sent as a POST with the same body. If the
+  service still refuses the length (HTTP 413 or 414), a `CSOHTTPError` says so.
 
 **Stored CSVs:** nothing has to be deleted. Files written so far have no
 record, so the next `update_csv()` fetches each of them once, adds what is
@@ -24,6 +30,8 @@ with it; without it every fresh checkout costs one more request.
 
 ### Changed
 
+- Answers cached for requests with long addresses are fetched again once,
+  since those requests are now POSTs.
 - `update_csv()` writes a second file, `<path>.provenance.json`, next to the
   CSV (see above).
 - `uv.lock` moves to wrapkit 0.11.8. The requirement stays
