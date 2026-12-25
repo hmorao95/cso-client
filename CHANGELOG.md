@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The command line passes text on as typed. `cso search "births, deaths"`
   searched for `('births', 'deaths')`, `--start 2024.10` began in January
   instead of October, and a file name such as `2024` was refused.
+- Command output redirected to a file on Windows no longer has a blank line
+  after every row, and on every system the extra one at the end is gone.
 
 **Stored CSVs:**
 

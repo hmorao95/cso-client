@@ -233,6 +233,35 @@ def test_update_csv_and_new_observations(tmp_path):
     assert len(out.strip().splitlines()) == 1
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["search", "cpi"],
+        ["recent"],
+        ["dimensions", "CPM01"],
+        ["data", "CPM01", "--last", "2"],
+        ["new-observations", "old.csv"],
+    ],
+)
+@responses.activate
+def test_redirected_output_has_no_blank_lines(command, client, tmp_path, monkeypatch):
+    """This function checks that CSV text written to a file has one line per row, on Windows too."""
+    add_cpi()
+    add_rpc(SEARCH, "search_cpi")
+    add_rpc(COLLECTION, "collection_recent")
+    monkeypatch.chdir(tmp_path)
+    client.to_csv("old.csv", "CPM01", {"time": "202507"}, end="2025-07")
+    out = tmp_path / "out.csv"
+    with out.open("w", encoding="utf-8") as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        main(command)
+
+    # Bytes: reading as text would hide the "\r\r\n" line ends.
+    lines = out.read_bytes().decode("utf-8").splitlines()
+    assert len(lines) > 1
+    assert all(lines)
+
+
 @responses.activate
 def test_cache_dir_flag(tmp_path):
     """This function checks that ``--cache-dir`` stores answers; ``--no-cache`` turns it off."""

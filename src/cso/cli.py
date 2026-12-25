@@ -57,6 +57,7 @@ from cso.client import (
 from cso.exceptions import CSOError  # For the errors reported as one line
 
 if TYPE_CHECKING:
+    import pandas as pd  # For the type of the frames the commands print
     from wrapkit.cache import CacheDir  # For the cache directory type hint
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
@@ -129,6 +130,25 @@ def _whole(value: Any, flag: str) -> int:
     raise ValueError(msg)
 
 
+def _csv_text(frame: pd.DataFrame, date_format: str | None = None) -> str:
+    r"""
+    This function renders a frame as the CSV text a command prints.
+
+    pandas ends lines with ``"\r\n"`` on Windows, which redirected output turns
+    into ``"\r\r\n"``: a blank line after every row. The last line end is left
+    out, as Fire's ``print`` adds one.
+
+    Args:
+        frame: The rows.
+        date_format: How dates are written; pandas' own form when ``None``.
+
+    Returns:
+        The text.
+    """
+    text = frame.to_csv(index=False, date_format=date_format, lineterminator="\n")
+    return text.removesuffix("\n")
+
+
 class CSOCLI:
     """This class queries the Central Statistics Office (CSO) Ireland PxStat API."""
 
@@ -194,7 +214,7 @@ class CSOCLI:
         """
         with self._client() as client:
             frame = client.search_frame(" ".join(str(w) for w in words))
-        return frame.to_csv(index=False)
+        return _csv_text(frame)
 
     def recent(self, since: str | None = None) -> str:
         """
@@ -209,7 +229,7 @@ class CSOCLI:
         """
         with self._client() as client:
             frame = client.recent_frame(as_text(since))
-        return frame.to_csv(index=False)
+        return _csv_text(frame)
 
     def metadata(self, table: str) -> dict[str, Any]:
         """
@@ -253,7 +273,7 @@ class CSOCLI:
         """
         with self._client() as client:
             frame = client.dimensions(str(table))
-        return frame.to_csv(index=False)
+        return _csv_text(frame)
 
     def data(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one flag per data() option
         self,
@@ -291,7 +311,7 @@ class CSOCLI:
                 wide=wide,
                 labels=not codes,
             )
-        return frame.to_csv(index=False, date_format=_DATE_FORMAT)
+        return _csv_text(frame, _DATE_FORMAT)
 
     def to_csv(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - one flag per data() option
         self,
@@ -455,7 +475,7 @@ class CSOCLI:
             new_rows = client.new_observations(
                 existing, as_text(table), _filters(filters)
             )
-        return new_rows.to_csv(index=False, date_format=_DATE_FORMAT)
+        return _csv_text(new_rows, _DATE_FORMAT)
 
 
 def _filters_arg(text: str) -> object:
