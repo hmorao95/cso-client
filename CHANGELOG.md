@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   service writes such an hour with one digit (`2026-09-08T9:48:15.267Z`), which
   could not be read: `updated` was empty, `recent_tables()` listed the table
   last instead of in order, and `update_csv()` downloaded it on every run.
+- The command line passes text on as typed. `cso search "births, deaths"`
+  searched for `('births', 'deaths')`, `--start 2024.10` began in January
+  instead of October, and a file name such as `2024` was refused.
 
 **Stored CSVs:**
 

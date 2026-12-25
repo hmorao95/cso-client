@@ -41,11 +41,12 @@ import sys  # For the standard output and error streams
 from typing import TYPE_CHECKING, Any  # For type-only imports and Fire's untyped values
 
 import requests  # For the request errors the CLI reports
+from fire.decorators import SetParseFn  # For keeping the search words as typed
 from wrapkit.cli import (
     as_text,  # For reading Fire's values as text
     literal_keeping_codes,  # For parsing ``--filters`` with leading zeros kept
     run,  # For running the Fire CLI
-    set_parse_fns,  # For hooking the ``--filters`` parser into Fire
+    set_parse_fns,  # For hooking the arguments' parsers into Fire
 )
 from wrapkit.log import configure_logging, package_logger  # For the CLI's logging
 
@@ -476,8 +477,14 @@ def _filters_arg(text: str) -> object:
     return text
 
 
+# Arguments that are text: Fire would read 2024.10 as the number 2024.1.
+_TEXT_ARGS = ("table", "start", "end", "since", "output", "path", "existing")
+
 # Keep leading-zero category codes ("01") as text inside a dict filter.
-set_parse_fns(CSOCLI, {"filters": _filters_arg})
+set_parse_fns(CSOCLI, {"filters": _filters_arg, **dict.fromkeys(_TEXT_ARGS, str)})
+# Fire would read the words "births, deaths" as a tuple. They are a ``*words``
+# parameter, which a parser set by name does not reach.
+SetParseFn(str)(CSOCLI.search)
 
 
 def main(argv: list[str] | None = None) -> Any:

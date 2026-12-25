@@ -94,6 +94,9 @@ only-include = ["src", "README.md", "LICENSE", "CHANGELOG.md", "CITATION.cff", "
 # imported directly. The polars extra is imported by wrapkit (fire, openpyxl
 # and colorlog also come with wrapkit).
 DEP002 = ["pyarrow", "polars"]
+# fire comes with wrapkit, whose CLI runner uses it; the CLI module only sets
+# how Fire parses the search words, which wrapkit has no function for.
+DEP003 = ["fire"]
 
 # --------------------------------------------------------------------------- #
 # codespell

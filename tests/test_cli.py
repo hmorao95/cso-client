@@ -62,6 +62,53 @@ def test_search(capsys):
     assert "CPM23" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("words", "sent"),
+    [
+        (["births, deaths"], "births, deaths"),
+        (["births,", "deaths"], "births, deaths"),
+        (["2022", "census"], "2022 census"),
+        (["1.10"], "1.10"),
+        (["[housing]"], "[housing]"),
+    ],
+)
+@responses.activate
+def test_search_words_are_sent_as_typed(words, sent):
+    """This function checks that words Fire would read as Python values reach the service unchanged."""
+    add_rpc(SEARCH, "search_cpi")
+    main(["search", *words])
+    assert body_of(responses.calls[0].request)["params"]["Search"] == sent
+
+
+@responses.activate
+def test_dates_are_read_as_the_library_reads_them(client):
+    """This function checks that ``--start 2024.10`` is October, not the number 2024.1."""
+    add_cpi()
+    bounds = {"start": "2024.10", "end": "2025.10"}
+    client.data("CPM01", **bounds)
+    main(["data", "CPM01", "--start", bounds["start"], "--end", bounds["end"]])
+
+    asked = [
+        body_of(c.request)["params"]["dimension"]["TLIST(M1)"]["category"]["index"]
+        for c in responses.calls
+        if "ReadDataset" in c.request.url
+    ]
+    assert asked[1] == asked[0]
+    assert asked[1][0] == "202410"
+    assert asked[1][-1] == "202510"
+
+
+@responses.activate
+def test_file_names_are_kept_as_typed(tmp_path, monkeypatch):
+    """This function checks that a file name that looks like a number stays a name."""
+    add_cpi()
+    monkeypatch.chdir(tmp_path)
+    main(["update-csv", "2024", "CPM01", "--filters", "statistic=CPM01C07"])
+    main(["update-csv", "2024", "--force"])
+    assert main(["to-csv", "2025.10", "CPM01"]) == "Wrote 24 rows to 2025.10"
+    assert (tmp_path / "2024").is_file()
+
+
 @responses.activate
 def test_recent():
     """This function checks that ``cso recent --since`` sends the date."""
