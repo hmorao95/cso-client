@@ -91,7 +91,7 @@ def test_dates_are_read_as_the_library_reads_them(client):
     asked = [
         body_of(c.request)["params"]["dimension"]["TLIST(M1)"]["category"]["index"]
         for c in responses.calls
-        if "ReadDataset" in c.request.url
+        if body_of(c.request)["method"] == DATASET
     ]
     assert asked[1] == asked[0]
     assert asked[1][0] == "202410"

@@ -446,9 +446,9 @@ def test_no_address_is_longer_than_the_limit(client):
     for last in (1, 60, 70, 80, 90, 100, 400):
         client.data("TST01", last=last)
 
-    sent = [c.request for c in responses.calls if "ReadMetadata" not in c.request.url]
+    sent = [c.request for c in responses.calls]
     assert {r.method for r in sent} == {"GET", "POST"}
-    assert all(len(r.url) <= 2000 for r in sent)
+    assert all(len(str(r.url)) <= 2000 for r in sent)
 
 
 @responses.activate
