@@ -368,7 +368,7 @@ In a clone, `uv sync` uses Python 3.12, set in `.python-version`.
 
 If you use this package, please cite it (see CITATION.cff):
 
-> Morão, H. (2026). *cso-client* (version 0.3.0). https://github.com/hmorao95/cso-client
+> Morão, H. (2026). *cso-client* (version 0.4.0). https://github.com/hmorao95/cso-client
 
 Please also credit the underlying data source, the Central Statistics Office.
 
