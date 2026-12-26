@@ -418,16 +418,16 @@ def _days(count):
 
 @responses.activate
 def test_a_long_selection_is_posted(tmp_path, caplog):
-    """This function checks that a selection too long for an address goes in the body, cached and logged alike."""
+    """This function checks that a selection as long as one the CSO has refused is posted, cached and logged alike."""
     codes = _days(3000)
     add_periods("TLIST(D1)", codes, [1.0] * len(codes))
     client = CSOClient(cache_dir=tmp_path)
 
     with caplog.at_level(logging.DEBUG, logger="cso"):
-        frame = client.data("TST01", start="2020")
-        again = client.data("TST01", start="2020")
+        frame = client.data("TST01", start="2019")
+        again = client.data("TST01", start="2019")
 
-    assert frame["period"].tolist() == [c for c in codes if c >= "2020"]
+    assert frame["period"].tolist() == [c for c in codes if c >= "2019"]
     assert again.equals(frame)
     assert [c.request.method for c in responses.calls] == ["GET", "POST"]
     sent = responses.calls[1].request
@@ -439,16 +439,33 @@ def test_a_long_selection_is_posted(tmp_path, caplog):
 
 
 @responses.activate
-def test_no_address_is_longer_than_the_limit(client):
-    """This function checks that every GET stays below 2,000 characters, escapes included."""
-    codes = _days(400)
+def test_only_a_refused_address_is_posted(client):
+    """This function checks that a GET the service answers stays one, and that a refused length is not tried twice."""
+    # A service that takes addresses of up to 8,000 characters.
+    responses.get(
+        BASE,
+        status=414,
+        body="<html><head><title>414 Request-URI Too Large</title></head></html>",
+        content_type="text/html",
+        match=[lambda request: (len(request.url) > 8000, "short enough")],
+    )
+    codes = _days(700)
     add_periods("TLIST(D1)", codes, [1.0] * len(codes))
-    for last in (1, 60, 70, 80, 90, 100, 400):
-        client.data("TST01", last=last)
 
-    sent = [c.request for c in responses.calls]
-    assert {r.method for r in sent} == {"GET", "POST"}
-    assert all(len(str(r.url)) <= 2000 for r in sent)
+    def verbs(last):
+        responses.calls.reset()
+        client.data("TST01", last=last)
+        sent = [c.request for c in responses.calls]
+        sent = [r for r in sent if body_of(r)["method"] == DATASET]
+        for request in sent:
+            asked = body_of(request)["params"]["dimension"]["TLIST(D1)"]
+            assert asked["category"]["index"] == codes[-last:]
+        return [r.method for r in sent]
+
+    assert verbs(300) == ["GET"]
+    assert verbs(600) == ["GET", "POST"]
+    assert verbs(700) == ["POST"]
+    assert verbs(300) == ["GET"]
 
 
 @responses.activate
@@ -665,11 +682,25 @@ def test_web_page_is_blocked(client, body, content_type):
 def test_a_request_too_long_for_the_service(client, status):
     """This function checks that a refused length is named, not taken for a bot challenge."""
     page = "<html><head><title>414 Request-URI Too Large</title></head></html>"
-    responses.get(BASE, status=status, body=page, content_type="text/html")
+    for verb in (responses.GET, responses.POST):
+        responses.add(verb, BASE, status=status, body=page, content_type="text/html")
     with pytest.raises(CSOHTTPError, match="too long") as info:
         client.search("cpi")
     assert info.value.status_code == status
-    assert len(responses.calls) == 1
+    assert [c.request.method for c in responses.calls] == ["GET", "POST"]
+
+
+@responses.activate
+def test_another_refusal_is_not_sent_again_as_a_post(client):
+    """This function checks that only a refused length leads to a POST, not a block."""
+    page = "<html><head><title>403 Forbidden</title></head></html>"
+    responses.get(BASE, status=403, body=page, content_type="text/html")
+    responses.get(BASE, status=400, body="Bad Request")
+    with pytest.raises(BlockedError):
+        client.search("cpi")
+    with pytest.raises(CSOHTTPError):
+        client.search("cpi")
+    assert [c.request.method for c in responses.calls] == ["GET", "GET"]
 
 
 @responses.activate

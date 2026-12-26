@@ -62,8 +62,9 @@ request. With filters, bounds or `last`, the client first reads the table's
 metadata (one request) to check the filters and turn the bounds into time
 codes, then fetches only that slice: the CSO filters on the server, so a
 slice of a large table stays small. Because of the throttle (below), the
-second request waits about 20 seconds. A selection with many codes (a daily
-table over several years) is sent as a POST instead of in the address.
+second request waits about 20 seconds. A selection with so many codes that the
+service refuses the address as too long (a daily table over several years) is
+sent again as a POST.
 
 ## Tidy output
 

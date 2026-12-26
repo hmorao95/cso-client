@@ -19,9 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `data()`, the exports and `update_csv()` work on daily tables with a long
   span. The code of every period travelled in the address of the request, so
   `data("NGSD01", start="2020")` was refused (HTTP 414) and reported as "a bot
-  challenge, a block or maintenance". A request whose address would be longer
-  than 2,000 characters is now sent as a POST with the same body. If the
-  service still refuses the length (HTTP 413 or 414), a `CSOHTTPError` says so.
+  challenge, a block or maintenance". When the service refuses an address as too
+  long (HTTP 413 or 414), the same request is now sent as a POST; requests that
+  it answers are sent as before. If it refuses the POST for its length too, a
+  `CSOHTTPError` says so.
 - `update_csv(path)` and `new_observations(path)` without `filters` no longer
   add series nobody asked for. When a file held two slices (say the index for
   all items and the inflation rate for food), they also fetched the other
@@ -61,8 +62,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Answers cached for requests with long addresses are fetched again once,
-  since those requests are now POSTs.
 - `update_csv()` writes a second file, `<path>.provenance.json`, next to the
   CSV (see above).
 - `uv.lock` moves to wrapkit 0.11.8. The requirement stays

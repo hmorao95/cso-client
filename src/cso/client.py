@@ -4,8 +4,8 @@ This module provides the HTTP client for the Central Statistics Office (CSO) Ire
 The public entry point is :class:`CSOClient`. It speaks PxStat's JSON-RPC
 interface (``https://ws.cso.ie/public/api.jsonrpc``), sending each call as a
 GET request with the JSON-RPC body in the ``data`` parameter (or as a POST
-when that would make the address too long), and returns typed models or tidy
-:class:`pandas.DataFrame` objects.
+when the service refuses the address as too long), and returns typed models or
+tidy :class:`pandas.DataFrame` objects.
 
 Why JSON-RPC and not the RESTful URLs: only JSON-RPC filters a table on the
 server (a slice of ``CPM01`` is 1.3 kB, the whole table 344 kB), and only
@@ -22,6 +22,7 @@ import json  # For the JSON-RPC request body and its log line
 import warnings  # For naming the periods a bound cannot place
 from collections.abc import Iterable  # For filter values that may be iterables
 from pathlib import Path  # For output file paths
+from functools import partial  # For the options a GET and a POST share
 from types import MappingProxyType  # For the read-only per-endpoint limits
 from typing import (
     TYPE_CHECKING,  # For imports needed only by the type checker
@@ -145,11 +146,9 @@ _FORMAT = {"type": "JSON-stat", "version": "2.0"}
 _THROTTLED = 429
 # The body or the address is longer than the service takes.
 _TOO_LONG = frozenset({413, 414})
-# A call whose address would be longer is sent as a POST. The CSO names no
-# limit; it refused an address of 47,371 characters (HTTP 414, 25 December
-# 2026). 2,000 is under the usual defaults of web servers (IIS takes a query of
-# 2,048 characters, nginx a request line of 8 kB).
-_LONGEST_ADDRESS = 2000
+# The shortest address the service is known to refuse (HTTP 414, 25 December
+# 2026), in characters. The CSO names no limit.
+_REFUSED_LENGTH = 47_371
 # How many codes an unknown-category error lists.
 _SHOWN_CODES = 8
 # The entry of a CSV's provenance record that names the release it holds.
@@ -245,6 +244,9 @@ class CSOClient(BaseClient):
         # it), the User-Agent, the cache and two throttles, each shared by
         # every client in the process: ``_throttle``, for the calls PxStat
         # does not throttle (RATE_LIMIT, key ``ws.cso.ie``), and the strict
+        # An address at least this long is sent as a POST; lowered when the
+        # service refuses a shorter one (see ``call``).
+        self._refused_length = _REFUSED_LENGTH
         # "cube" one (``rate_limits``), built on the first data or metadata
         # call, at the caller's rate only when that is slower than
         # CUBE_RATE_LIMIT. Retries wait their turn; cache hits do not.
@@ -328,9 +330,11 @@ class CSOClient(BaseClient):
         This method calls a JSON-RPC method (or reads the cache) and returns its result.
 
         The request is a GET with the JSON-RPC body in the ``data`` query
-        parameter, which PxStat accepts like a POST. When that would make the
-        address longer than 2,000 characters (thousands of time codes, say),
-        the same body is sent as a POST.
+        parameter, which PxStat accepts like a POST. When the service refuses
+        the address as too long (thousands of time codes, say), the same body
+        is sent as a POST, and so is every later call of this client with an
+        address of that length or more. An address as long as one the CSO has
+        refused before (47,371 characters) is not tried.
 
         Args:
             method: The method, such as ``PxStat.Data.Cube_API.ReadDataset``.
@@ -342,7 +346,8 @@ class CSOClient(BaseClient):
 
         Raises:
             CSOThrottledError: If the service keeps answering HTTP 429.
-            CSOHTTPError: If the response status is not a success code.
+            CSOHTTPError: If the response status is not a success code (HTTP
+                413 and 414: only when the POST is refused too).
             BlockedError: If the service answers with a web page.
             CSORPCError: If the answer holds a JSON-RPC ``error``.
             ValueError: If a success response is not JSON-RPC.
@@ -351,17 +356,22 @@ class CSOClient(BaseClient):
         query = [("data", json.dumps(body, ensure_ascii=False, separators=(",", ":")))]
         fits = len(f"{self.base_url}?{urlencode(query)}") <= _LONGEST_ADDRESS
         # Only answers that found something are cached (see ``_cacheable``).
-        response = self._send(
-            "GET" if fits else "POST",
-            self.base_url,
-            params=query if fits else None,
-            json=None if fits else body,
+        send = partial(
+            self._send,
             label=method.rsplit(".", 1)[-1],
             log_label=method,
             cache=True,
             throttle="cube" if method in _CUBE_METHODS else None,
         )
-        return _result_of(response, method)
+        if length < self._refused_length:
+            try:
+                return _result_of(send("GET", self.base_url, params=query), method)
+            except CSOHTTPError as exc:
+                if exc.status_code not in _TOO_LONG:
+                    raise
+            _log.debug("An address of %d characters was refused: POST", length)
+            self._refused_length = length
+        return _result_of(send("POST", self.base_url, json=body), method)
 
     # -- discovery ---------------------------------------------------------
 

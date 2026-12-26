@@ -165,9 +165,12 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   apply as for any REST API.
 - A GET of 47,371 characters (the days of `NGSD01` since 2020) got HTTP 414
   with a web page (25 December 2026); the longest address the service takes is
-  not known. `call` therefore sends a body whose address would exceed 2,000
-  characters as a POST (`_LONGEST_ADDRESS`). A POST has been checked live on a
-  small slice only.
+  not known. `call` therefore sends a GET first and, after HTTP 413 or 414, the
+  same body as a POST; an address of a length already refused
+  (`_REFUSED_LENGTH`, lowered in the client by each refusal) is not tried
+  again. A POST has been checked live on a small slice only, so do not send as
+  a POST what a GET can fetch. Never answer any other refusal, such as 403,
+  with a POST.
 - Chosen over the RESTful URLs (`https://ws.cso.ie/public/api.restful/
   PxStat.Data.Cube_API.ReadDataset/{table}/{format}/{version}/{lang}`)
   because only JSON-RPC (a) filters a table on the server, by dimension and
@@ -331,9 +334,9 @@ them. Write for those readers.
   trimmed answers recorded in `tests/fixtures/` (sources in its
   `NOTICE.md`). Register routes through
   `tests/conftest.py`'s `add_rpc` (which matches the JSON-RPC method, and the
-  table if given, in a GET's `data` parameter or a POST's body) and `add_cpi`;
-  unregistered
-  requests fail the test. `body_of` decodes what a request sent.
+  table if given, in the `data` parameter of a GET or the body of a POST) and
+  `add_cpi`; unregistered requests fail the test. `body_of` decodes what a
+  request sent.
 - A test that needs another answer edits a `load()`ed fixture in memory; to
   add a fixture, record a small real answer of a CSO-copyright table, trim
   it, replace the `contact` block, store it compactly and list it in
