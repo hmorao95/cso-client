@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `start="2025-03", end="2025"` still works. A `start` after the last published
   period, without an `end`, still gives an empty table. **A file written with
   exchanged dates holds only the header: fetch it again.**
+- `--filters` with the same name twice, such as `"Sex=1;Sex=2"`, is an error. It
+  kept the last one without a message, so the output lacked what was asked for
+  first. Give several codes as `"Sex=1,2"`. Output made with a repeated name
+  lacks the codes of the first one: run the command again.
 
 ## [0.4.0] - 2026-12-26
 

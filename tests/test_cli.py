@@ -41,6 +41,17 @@ def test_filters_text_and_dict():
         _filters("statistic")
 
 
+@pytest.mark.parametrize("name", ["Sex", " sex ", "SEX"])
+def test_filters_refuse_a_name_given_twice(name):
+    """This function checks that a repeated name is an error that shows the form for several codes."""
+    text = name.strip()
+    with pytest.raises(
+        ValueError, match=f"--filters names '{text}' twice.*'{text}=code1,code2'"
+    ):
+        _filters(f"sex=1;age=5;{name}=2")
+    assert _filters("sex=1,2;age=5") == {"sex": "1,2", "age": "5"}
+
+
 @responses.activate
 def test_start_after_end_keeps_the_file(tmp_path, capsys):
     """This function checks that ``to-csv`` with exchanged dates fails and leaves the file as it was."""

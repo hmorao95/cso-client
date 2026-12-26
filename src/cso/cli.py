@@ -89,7 +89,7 @@ def _filters(value: Any) -> dict[str, Any] | None:
         Dimension to categories, or ``None`` for no filter.
 
     Raises:
-        ValueError: If a text part has no ``=``.
+        ValueError: If a text part has no ``=``, or a name comes twice.
     """
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
@@ -106,7 +106,14 @@ def _filters(value: Any) -> dict[str, Any] | None:
                 f"got {value!r}."
             )
             raise ValueError(msg)
-        filters[key.strip()] = codes
+        name = key.strip()
+        if name.casefold() in {known.casefold() for known in filters}:
+            msg = (
+                f"--filters names '{name}' twice. Give several codes of one "
+                f"dimension as '{name}=code1,code2'."
+            )
+            raise ValueError(msg)
+        filters[name] = codes
     return filters or None
 
 
