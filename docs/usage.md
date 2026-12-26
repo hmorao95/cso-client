@@ -62,7 +62,9 @@ request. With filters, bounds or `last`, the client first reads the table's
 metadata (one request) to check the filters and turn the bounds into time
 codes, then fetches only that slice: the CSO filters on the server, so a
 slice of a large table stays small. Because of the throttle (below), the
-second request waits about 20 seconds.
+second request waits about 20 seconds. A selection with so many codes that the
+service refuses the address as too long (a daily table over several years) is
+sent again as a POST.
 
 ## Tidy output
 
@@ -112,15 +114,19 @@ in `period`; that includes a week 53 of a year that has 52 ISO weeks
 ## Incremental updates
 
 `update_csv()` keeps a tidy CSV of one table current. The first run writes the
-slice asked for. Later runs read the table's metadata first: if the CSO has
-not released the table since the file was last written, they stop there (one
-request). Otherwise they re-check, per series, the periods from
-`lookback_days` (730, two years, by default) before the last stored date,
-append new periods and overwrite values the CSO has revised. Older history is
-kept as stored. Without `filters`, the slice is the codes the file already
-holds; if nothing changed, the file is not touched. The update is wrapkit's
-`update_frame`: the file is sorted by the table's dimensions and date and has
-the same bytes on every run, and a stored file with other columns raises
+slice asked for. Later runs read the table's metadata first: if the file
+already holds the table's current release, they stop there (one request).
+Otherwise they re-check, per series, the periods from `lookback_days` (730, two
+years, by default) before the last stored date (or before today, for
+projections of later years), append new periods and overwrite values the CSO
+has revised. Older history is kept as stored. Without `filters`, only the
+series the file already holds are updated; a series that `filters` name and the
+file lacks is added in full. So a category that the CSO adds to a table later
+does not enter the file until you name it in `filters`; at log level `INFO`,
+each fetch says how many of the table's series the file holds. If nothing
+changed, the file is not touched. The update is wrapkit's `update_frame`: the
+file is sorted by the table's codes and period and has the same bytes on
+every run, and a stored file with other columns raises
 `wrapkit.incremental.SchemaChangeError` instead of being rewritten.
 
 ```python
@@ -130,10 +136,27 @@ changed = client.update_csv("cpi.csv")  # later: the rows added or revised
 client.update_csv("cpi.csv", force=True)  # fetch even if not re-released
 ```
 
+Which release a file holds, and the language of its labels, is written next to
+it, in `cpi.csv.provenance.json` (wrapkit's provenance record), with a hash of
+the file. Keep the two files together, in Git as well; line ends that Git
+changes on a checkout make no difference. A CSV without that record (written by
+version 0.3.0 or earlier, or by `to_csv()`), or changed since it was recorded,
+is fetched at the next update and recorded then. The time the file was last
+modified plays no part, because a Git checkout or a copy resets it. A
+provenance record that you wrote yourself is left as it is, and the file is
+then fetched at every update. A call with `filters` always fetches the slice it
+names.
+
+Use the same `lang` on every run. An update in the other language would leave
+two languages in one series, so it raises `ValueError`; only a file without a
+record cannot be checked for this. Labels that the CSO rewords change in the
+periods re-checked and stay as they were in the older ones. To give every row
+the present labels, run `update_csv("cpi.csv", force=True, lookback_days=40000)`.
+
 Files of tables with five-digit quarters, days such as `2010M01D01` or months
 such as `2022M1`, written by version 0.2.0 or earlier, have an empty `date` in
-those rows. The first later update that fetches the table fills them in, and
-counts those rows as revised once; pass `force=True` to do it now.
+those rows. The next update fills them in, and counts those rows as revised
+once.
 
 `new_observations(existing)` returns only the rows newer than each series'
 last period in `existing` (a tidy DataFrame or a CSV written by this
@@ -241,5 +264,6 @@ Every package error derives from `cso.CSOError`. An unknown table raises
 `cso.CSORPCError` (with `.method`, `.code` and `.message`); any other refused
 request `cso.CSOHTTPError` (with `status_code`, `url` and the body's text in
 `detail`), and `cso.CSOThrottledError` when the throttle refuses it.
-`cso.BlockedError` means a web page came back instead of data. Unknown
+A selection the service finds too long (HTTP 413 or 414) is a `CSOHTTPError`
+too. `cso.BlockedError` means a web page came back instead of data. Unknown
 dimensions, categories or bounds raise `ValueError`.

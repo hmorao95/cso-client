@@ -62,7 +62,7 @@ def load(name: str) -> Any:
 
 def body_of(request: Any) -> dict[str, Any]:
     """
-    This function decodes the JSON-RPC body a request carried in its ``data`` parameter.
+    This function decodes the JSON-RPC body of a request: the ``data`` parameter, or what was posted.
 
     Args:
         request: A prepared request (``responses.calls[i].request``).
@@ -71,13 +71,14 @@ def body_of(request: Any) -> dict[str, Any]:
         The JSON-RPC object.
     """
     query = parse_qs(urlsplit(request.url).query)
-    body: dict[str, Any] = json.loads(query["data"][0])
+    text = request.body if request.method == "POST" else query["data"][0]
+    body: dict[str, Any] = json.loads(text)
     return body
 
 
 def _matcher(method: str, matrix: str | None) -> Callable[[Any], tuple[bool, str]]:
     """
-    This function matches a JSON-RPC GET by its method (and table).
+    This function matches a JSON-RPC request by its method (and table).
 
     Args:
         method: The JSON-RPC method.
@@ -112,7 +113,7 @@ def add_rpc(
     headers: dict[str, str] | None = None,
 ) -> None:
     """
-    This function registers a JSON-RPC answer, as the real service sends it.
+    This function registers a JSON-RPC answer, to a GET or a POST, as the real service sends it.
 
     Args:
         method: The JSON-RPC method the route answers.
@@ -122,15 +123,16 @@ def add_rpc(
         headers: Extra response headers.
     """
     data = load(payload) if isinstance(payload, str) else payload
-    responses.add(
-        responses.GET,
-        BASE,
-        body=json.dumps(data, ensure_ascii=False).encode("utf-8"),
-        status=status,
-        content_type="application/json",
-        headers=headers or {},
-        match=[_matcher(method, matrix)],
-    )
+    for verb in (responses.GET, responses.POST):
+        responses.add(
+            verb,
+            BASE,
+            body=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+            status=status,
+            content_type="application/json",
+            headers=headers or {},
+            match=[_matcher(method, matrix)],
+        )
 
 
 def add_cpi() -> None:
@@ -139,7 +141,13 @@ def add_cpi() -> None:
     add_rpc(DATASET, "dataset_cpm01_slice", matrix="CPM01")
 
 
-def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
+def add_periods(
+    time_id: str,
+    codes: list[str],
+    values: list[float],
+    *,
+    updated: str = "2026-01-15T11:00:00Z",
+) -> None:
     """
     This function registers a made-up table ``TST01`` with one series over given time codes.
 
@@ -147,6 +155,7 @@ def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
         time_id: The id of its time dimension, such as ``TLIST(Q1)``.
         codes: The time codes, oldest first.
         values: One value per time code.
+        updated: When the table was released.
     """
 
     def dimension(label: str, index: list[str], **extra: Any) -> dict[str, Any]:
@@ -161,7 +170,7 @@ def add_periods(time_id: str, codes: list[str], values: list[float]) -> None:
         "size": [1, len(codes)],
         "role": {"metric": ["STATISTIC"], "time": [time_id]},
         "extension": {"matrix": "TST01"},
-        "updated": "2026-01-15T11:00:00Z",
+        "updated": updated,
         "label": "Made-up table",
         "dimension": {
             "STATISTIC": dimension("Statistic", ["TST01C01"], unit=unit),

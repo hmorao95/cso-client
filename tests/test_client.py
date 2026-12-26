@@ -3,6 +3,7 @@
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import datetime as dt  # For dates and timestamps
+import logging  # For the level of the request lines
 
 import pandas as pd  # For expected timestamps
 import pytest  # For raises checks and parametrized cases
@@ -131,6 +132,26 @@ def test_recent_tables(client):
     assert {t.code for t in tables} == {"VSA111", "VSM01", "HTQ21"}
     stamps = [t.updated for t in tables]
     assert stamps == sorted(stamps, reverse=True)
+
+
+@responses.activate
+def test_a_release_before_ten_is_listed_in_its_place(client):
+    """This function checks that an hour without a leading zero is read, so the list stays newest first."""
+    data = load("collection_recent")
+    items = data["result"]["link"]["item"]
+    stamps = [
+        "2026-12-09T11:00:00.000Z",
+        "2026-12-11T9:48:15.267Z",
+        "2026-12-10T11:00:00Z",
+    ]
+    for item, stamp in zip(items, stamps, strict=True):
+        item["updated"] = stamp
+    add_rpc(COLLECTION, data)
+
+    tables = client.recent_tables("2026-12-09")
+
+    assert tables[0].code == items[1]["extension"]["matrix"]
+    assert tables[0].updated == dt.datetime(2026, 12, 11, 9, 48, 15, 267000, dt.UTC)
 
 
 @responses.activate
@@ -388,6 +409,65 @@ def test_nothing_selected_sends_no_data_request(client):
     assert "commodity_group_label" in frame.columns
 
 
+def _days(count):
+    """This function returns the time codes of ``count`` days from 1 January 2018, as daily tables spell them."""
+    first = dt.date(2018, 1, 1)
+    days = (first + dt.timedelta(days=n) for n in range(count))
+    return [f"{day:%YM%mD%d}" for day in days]
+
+
+@responses.activate
+def test_a_long_selection_is_posted(tmp_path, caplog):
+    """This function checks that a selection as long as one the CSO has refused is posted, cached and logged alike."""
+    codes = _days(3000)
+    add_periods("TLIST(D1)", codes, [1.0] * len(codes))
+    client = CSOClient(cache_dir=tmp_path)
+
+    with caplog.at_level(logging.DEBUG, logger="cso"):
+        frame = client.data("TST01", start="2019")
+        again = client.data("TST01", start="2019")
+
+    assert frame["period"].tolist() == [c for c in codes if c >= "2019"]
+    assert again.equals(frame)
+    assert [c.request.method for c in responses.calls] == ["GET", "POST"]
+    sent = responses.calls[1].request
+    assert sent.url == BASE
+    assert sent.headers["Content-Type"] == "application/json"
+    index = body_of(sent)["params"]["dimension"]["TLIST(D1)"]["category"]["index"]
+    assert index == frame["period"].tolist()
+    assert "POST PxStat.Data.Cube_API.ReadDataset {" in caplog.text
+
+
+@responses.activate
+def test_only_a_refused_address_is_posted(client):
+    """This function checks that a GET the service answers stays one, and that a refused length is not tried twice."""
+    # A service that takes addresses of up to 8,000 characters.
+    responses.get(
+        BASE,
+        status=414,
+        body="<html><head><title>414 Request-URI Too Large</title></head></html>",
+        content_type="text/html",
+        match=[lambda request: (len(request.url) > 8000, "short enough")],
+    )
+    codes = _days(700)
+    add_periods("TLIST(D1)", codes, [1.0] * len(codes))
+
+    def verbs(last):
+        responses.calls.reset()
+        client.data("TST01", last=last)
+        sent = [c.request for c in responses.calls]
+        sent = [r for r in sent if body_of(r)["method"] == DATASET]
+        for request in sent:
+            asked = body_of(request)["params"]["dimension"]["TLIST(D1)"]
+            assert asked["category"]["index"] == codes[-last:]
+        return [r.method for r in sent]
+
+    assert verbs(300) == ["GET"]
+    assert verbs(600) == ["GET", "POST"]
+    assert verbs(700) == ["POST"]
+    assert verbs(300) == ["GET"]
+
+
 @responses.activate
 def test_repeated_dimension_narrows(client):
     """This function checks that the same dimension named twice keeps only the codes both name."""
@@ -595,6 +675,32 @@ def test_web_page_is_blocked(client, body, content_type):
     responses.get(BASE, status=403, body=body, content_type=content_type)
     with pytest.raises(BlockedError, match="does not get past it"):
         client.search("cpi")
+
+
+@pytest.mark.parametrize("status", [413, 414])
+@responses.activate
+def test_a_request_too_long_for_the_service(client, status):
+    """This function checks that a refused length is named, not taken for a bot challenge."""
+    page = "<html><head><title>414 Request-URI Too Large</title></head></html>"
+    for verb in (responses.GET, responses.POST):
+        responses.add(verb, BASE, status=status, body=page, content_type="text/html")
+    with pytest.raises(CSOHTTPError, match="too long") as info:
+        client.search("cpi")
+    assert info.value.status_code == status
+    assert [c.request.method for c in responses.calls] == ["GET", "POST"]
+
+
+@responses.activate
+def test_another_refusal_is_not_sent_again_as_a_post(client):
+    """This function checks that only a refused length leads to a POST, not a block."""
+    page = "<html><head><title>403 Forbidden</title></head></html>"
+    responses.get(BASE, status=403, body=page, content_type="text/html")
+    responses.get(BASE, status=400, body="Bad Request")
+    with pytest.raises(BlockedError):
+        client.search("cpi")
+    with pytest.raises(CSOHTTPError):
+        client.search("cpi")
+    assert [c.request.method for c in responses.calls] == ["GET", "GET"]
 
 
 @responses.activate

@@ -9,6 +9,7 @@ surfaced as attributes.
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import datetime as dt  # For release timestamps
+import re  # For padding a one-digit hour
 from dataclasses import dataclass, field  # For the model classes and their defaults
 from typing import Any  # For the raw, untyped JSON
 
@@ -34,6 +35,9 @@ def api_datetime(value: object) -> dt.datetime | None:
     """
     This function reads a service timestamp such as ``2026-12-10T11:00:00.000Z``.
 
+    PxStat writes an hour before ten with one digit
+    (``2026-09-08T9:48:15.267Z``).
+
     Args:
         value: The timestamp text (or ``None``).
 
@@ -43,8 +47,9 @@ def api_datetime(value: object) -> dt.datetime | None:
     """
     if not value:
         return None
+    text = re.sub(r"T(\d):", r"T0\1:", str(value).strip())
     try:
-        return dt.datetime.fromisoformat(str(value).strip())
+        return dt.datetime.fromisoformat(text)
     except ValueError:
         return None
 

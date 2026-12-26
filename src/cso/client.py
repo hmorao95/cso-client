@@ -3,22 +3,26 @@ This module provides the HTTP client for the Central Statistics Office (CSO) Ire
 
 The public entry point is :class:`CSOClient`. It speaks PxStat's JSON-RPC
 interface (``https://ws.cso.ie/public/api.jsonrpc``), sending each call as a
-GET request with the JSON-RPC body in the ``data`` parameter, and returns
-typed models or tidy :class:`pandas.DataFrame` objects.
+GET request with the JSON-RPC body in the ``data`` parameter (or as a POST
+when the service refuses the address as too long), and returns typed models or
+tidy :class:`pandas.DataFrame` objects.
 
 Why JSON-RPC and not the RESTful URLs: only JSON-RPC filters a table on the
 server (a slice of ``CPM01`` is 1.3 kB, the whole table 344 kB), and only
-JSON-RPC offers the full-text table search. Sent as GET, a call is retried,
-throttled and cached like any other request. The RESTful download links of a
-table are kept in :attr:`cso.TableInfo.links`.
+JSON-RPC offers the full-text table search. A call is retried, throttled and
+cached like any other request. The RESTful download links of a table are kept
+in :attr:`cso.TableInfo.links`.
 """
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import datetime as dt  # For release dates and the ``since`` date
+import hashlib  # For checking that a file is the one its record describes
 import json  # For the JSON-RPC request body and its log line
+import math  # For the number of series a table has
 import warnings  # For naming the periods a bound cannot place
 from collections.abc import Iterable  # For filter values that may be iterables
+from functools import partial  # For the options a GET and a POST share
 from pathlib import Path  # For output file paths
 from types import MappingProxyType  # For the read-only per-endpoint limits
 from typing import (
@@ -27,6 +31,7 @@ from typing import (
     Literal,  # For the ``as_polars`` overload flags
     overload,  # For the pandas and polars signatures of ``data``
 )
+from urllib.parse import urlencode  # For the length a request's address would have
 
 import pandas as pd  # For the data frames every query returns
 from wrapkit.client import BaseClient  # For the shared HTTP client base
@@ -47,6 +52,10 @@ from wrapkit.incremental import (
 )
 from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
 from wrapkit.log import package_logger  # For the package logger
+from wrapkit.provenance import (
+    read_record,  # For the release a stored CSV holds
+    write_record,  # For recording it next to the CSV
+)
 
 from cso.exceptions import (
     BlockedError,  # For a web page instead of data
@@ -61,6 +70,7 @@ from cso.models import (
     RecentTable,  # For recently released tables
     SearchResult,  # For search hits
     TableInfo,  # For table metadata
+    api_datetime,  # For the release time of a data answer
 )
 from cso.periods import (
     frequency_of,  # For the time dimension's frequency
@@ -73,6 +83,7 @@ if TYPE_CHECKING:
     import polars as pl  # For the polars return type
     import requests  # For the session type hint
     from wrapkit.cache import CacheDir  # For the cache directory type hint
+    from wrapkit.provenance import Record  # For the record next to a stored CSV
 
     from cso.models import Dimension  # For the dimension type hints
 
@@ -135,8 +146,17 @@ _CUBE_METHODS = frozenset({_METADATA, _DATASET})
 _FORMAT = {"type": "JSON-stat", "version": "2.0"}
 
 _THROTTLED = 429
+# The body or the address is longer than the service takes.
+_TOO_LONG = frozenset({413, 414})
+# The shortest address the service is known to refuse (HTTP 414, 25 December
+# 2026), in characters. The CSO names no limit.
+_REFUSED_LENGTH = 47_371
 # How many codes an unknown-category error lists.
 _SHOWN_CODES = 8
+# The entries of a CSV's provenance record that name the release it holds and
+# the language of its labels.
+_RELEASE = "cso_release"
+_LANGUAGE = "cso_language"
 
 # The package logger. As a library it only emits records; its NullHandler keeps
 # them silent until an application (or the CLI, see ``cso.cli``) attaches
@@ -224,6 +244,9 @@ class CSOClient(BaseClient):
             msg = f"lang must be one of {', '.join(LANGUAGES)}, got {lang!r}."
             raise ValueError(msg)
         self.lang = language
+        # An address at least this long is sent as a POST; lowered when the
+        # service refuses a shorter one (see ``call``).
+        self._refused_length = _REFUSED_LENGTH
         # BaseClient builds the session (closed by ``close`` only when it made
         # it), the User-Agent, the cache and two throttles, each shared by
         # every client in the process: ``_throttle``, for the calls PxStat
@@ -257,17 +280,17 @@ class CSOClient(BaseClient):
         body: object = None,
     ) -> None:
         """
-        This method logs a call at DEBUG as ``GET <JSON-RPC method> <its params>``.
+        This method logs a call at DEBUG as ``GET`` (or ``POST``) ``<JSON-RPC method> <its params>``.
 
         Args:
             method: The HTTP method.
             label: The full JSON-RPC method (``call`` passes it as
                 ``log_label``).
-            pairs: The query parameters: the JSON-RPC body in ``data``.
-            body: Unused: a GET has no body.
+            pairs: The query parameters of a GET: the JSON-RPC body in ``data``.
+            body: The JSON-RPC body of a POST.
         """
-        del body
-        params = json.loads(dict(pairs)["data"])["params"]
+        request = body if isinstance(body, dict) else json.loads(dict(pairs)["data"])
+        params = request["params"]
         self.logger.debug(
             "%s %s %s", method, label, json.dumps(params, ensure_ascii=False)
         )
@@ -311,7 +334,11 @@ class CSOClient(BaseClient):
         This method calls a JSON-RPC method (or reads the cache) and returns its result.
 
         The request is a GET with the JSON-RPC body in the ``data`` query
-        parameter, which PxStat accepts like a POST.
+        parameter, which PxStat accepts like a POST. When the service refuses
+        the address as too long (thousands of time codes, say), the same body
+        is sent as a POST, and so is every later call of this client with an
+        address of that length or more. An address as long as one the CSO has
+        refused before (47,371 characters) is not tried.
 
         Args:
             method: The method, such as ``PxStat.Data.Cube_API.ReadDataset``.
@@ -323,24 +350,32 @@ class CSOClient(BaseClient):
 
         Raises:
             CSOThrottledError: If the service keeps answering HTTP 429.
-            CSOHTTPError: If the response status is not a success code.
+            CSOHTTPError: If the response status is not a success code (HTTP
+                413 and 414: only when the POST is refused too).
             BlockedError: If the service answers with a web page.
             CSORPCError: If the answer holds a JSON-RPC ``error``.
             ValueError: If a success response is not JSON-RPC.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _check and _result_of
         body = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
         query = [("data", json.dumps(body, ensure_ascii=False, separators=(",", ":")))]
+        length = len(f"{self.base_url}?{urlencode(query)}")
         # Only answers that found something are cached (see ``_cacheable``).
-        response = self._send(
-            "GET",
-            self.base_url,
-            params=query,
+        send = partial(
+            self._send,
             label=method.rsplit(".", 1)[-1],
             log_label=method,
             cache=True,
             throttle="cube" if method in _CUBE_METHODS else None,
         )
-        return _result_of(response, method)
+        if length < self._refused_length:
+            try:
+                return _result_of(send("GET", self.base_url, params=query), method)
+            except CSOHTTPError as exc:
+                if exc.status_code not in _TOO_LONG:
+                    raise
+            _log.debug("An address of %d characters was refused: POST", length)
+            self._refused_length = length
+        return _result_of(send("POST", self.base_url, json=body), method)
 
     # -- discovery ---------------------------------------------------------
 
@@ -626,7 +661,7 @@ class CSOClient(BaseClient):
             frame = to_tidy(dataset, info)
         else:
             info = self.metadata(table)
-            frame = self._slice(info, filters, start=start, end=end, last=last)
+            frame, _ = self._slice(info, filters, start=start, end=end, last=last)
         _log.info("Fetched %d observations of table %s", len(frame), info.code)
         if wide:
             frame = to_wide(frame, info, labels=labels)
@@ -641,7 +676,7 @@ class CSOClient(BaseClient):
         end: str | None = None,
         last: int | None = None,
         keep_undated: bool = False,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, str | None]:
         """
         This method fetches the slice of a table that the filters and bounds select.
 
@@ -655,7 +690,9 @@ class CSOClient(BaseClient):
                 whatever the bounds, instead of refusing or leaving them out.
 
         Returns:
-            The tidy frame (empty, with no request, when nothing is selected).
+            The tidy frame (empty, with no request, when nothing is selected),
+            and the release the data answer belongs to (see
+            :func:`_release_text`), ``None`` when unknown.
         """
         selection = resolve_filters(info, filters)
         bounds = _bounds(start, end)
@@ -670,9 +707,11 @@ class CSOClient(BaseClient):
             )
         if any(not codes for codes in selection.values()):
             _log.info("Nothing in table %s matches the filters", info.code)
-            return empty_tidy(dims_of(info))
+            return empty_tidy(dims_of(info)), None
         dataset = self.dataset_raw(info.code, selection)
-        return _filter_dates(to_tidy(dataset, info), bounds, keep_undated=keep_undated)
+        frame = to_tidy(dataset, info)
+        release = _release_text(api_datetime(dataset.get("updated")))
+        return _filter_dates(frame, bounds, keep_undated=keep_undated), release
 
     def to_csv(  # ruff: ignore[too-many-parameters] - keyword-only options
         self,
@@ -780,24 +819,26 @@ class CSOClient(BaseClient):
 
         For each series (one combination of statistic and classification
         codes) the latest stored period is the cutoff and only later periods
-        are returned; series absent from ``existing`` come in full. A period
-        whose code has no known date is returned when ``existing`` does not
-        hold it. Unlike :meth:`update_csv`, revised older values are not
-        looked for.
+        are returned. Without ``filters`` only the series ``existing`` holds
+        are checked; a series that ``filters`` name and ``existing`` lacks
+        comes in full. A period whose code has no known date is returned when
+        ``existing`` does not hold it. Unlike :meth:`update_csv`, revised older
+        values are not looked for.
 
         Args:
             existing: A tidy DataFrame or a CSV written by this library, for
                 one table.
             table: The table; read from ``existing`` when ``None``.
             filters: The slice to check (see :meth:`data`); by default the
-                codes ``existing`` holds.
+                series ``existing`` holds.
 
         Returns:
             Only the new rows, in the tidy shape.
         """
         stored = _load_existing(existing)
         info = self.metadata(_stored_table(stored, table))
-        return self._fetch_after(info, stored, filters, lookback_days=None)
+        fresh, _ = self._fetch_after(info, stored, filters, lookback_days=None)
+        return fresh
 
     def update_csv(
         self,
@@ -811,41 +852,53 @@ class CSOClient(BaseClient):
         """
         This method incrementally updates a tidy CSV file of one table in place.
 
-        The first run (file missing) writes the slice asked for. Later runs
-        read the table's metadata (one request) and, when the table has not
-        been released since the file was last written and no new ``filters``
-        are given, stop there. Otherwise they fetch, for each stored series,
-        the periods from ``lookback_days`` before its last stored date onwards
-        and compare them with the file, since the CSO revises recent figures:
-        new periods are appended and revised values (or labels and units)
-        overwrite the stored ones; older history is kept as stored. Series not
-        yet in the file are added in full. Periods whose code has no known
-        date are compared on every fetch. A file that holds rows without a
-        date for periods that can be dated (written by version 0.2.0 or
-        earlier) is fetched once in full to fill the dates in; those rows
-        count as revised. The file is left untouched when
-        nothing is new or revised. The update is wrapkit's ``update_frame``:
-        the file is sorted by the table's dimensions and date and has the same
-        bytes on every run, and a stored file with other columns raises
+        The first run (file missing) writes the slice asked for. Later runs read
+        the table's metadata (one request) and stop there when the file holds
+        the table's current release and no ``filters`` are given. Otherwise they
+        fetch, for each stored series, the periods from ``lookback_days`` before
+        its last stored date (before today, when the file holds projections for
+        later dates) onwards and compare them with the file, since the CSO
+        revises recent figures: new periods are appended and revised values (or
+        labels and units) overwrite the stored ones; older history is kept as
+        stored. Series that ``filters`` name and the file lacks are added in
+        full; without ``filters`` no series is added, a category new to the
+        table included. Periods whose code has no
+        known date are compared on every fetch. A file that holds rows without a
+        date for periods that can be dated (written by version 0.2.0 or earlier)
+        is fetched once in full to fill the dates in; those rows count as
+        revised. The file is left untouched when nothing is new or revised. The
+        update is wrapkit's ``update_frame``: the file is sorted by the table's
+        codes and period and has the same bytes on every run, and a stored
+        file with other columns raises
         ``wrapkit.incremental.SchemaChangeError``.
+
+        The release a file holds and the language of its labels are kept next
+        to it, in wrapkit's provenance record ``<path>.provenance.json``, with
+        a hash of the file (line ends aside, which Git may change). Keep the
+        two together (in Git, too). A file without a record (written by version
+        0.3.0 or earlier, or by :meth:`to_csv`), or changed since it was
+        recorded, is fetched. The file's modification time plays no part: a
+        Git checkout or a copy resets it. A provenance record that something
+        else wrote is left as it is, and the file is then fetched every time.
 
         Args:
             path: The CSV file to create or update.
             table: The table; required on the first run, otherwise read from
                 the file.
-            filters: The slice (see :meth:`data`); by default the codes the
+            filters: The slice (see :meth:`data`); by default the series the
                 file already holds.
-            lookback_days: Days before each series' last stored date that are
-                re-checked for revisions (two years by default; ``0``
-                re-checks only the last stored period).
-            force: Fetch even when the table looks unchanged since the file
-                was written.
+            lookback_days: Days before each series' last stored date, or
+                before today if that is earlier, that are re-checked for
+                revisions (two years by default; ``0`` re-checks only the last
+                stored period).
+            force: Fetch even when the file holds the table's current release.
 
         Returns:
             The rows newly added or revised (empty when the file was current).
 
         Raises:
-            ValueError: If ``lookback_days`` is negative.
+            ValueError: If ``lookback_days`` is negative, or the file is
+                recorded as holding labels in the other language.
         """
         if lookback_days < 0:
             msg = f"lookback_days must be zero or more, got {lookback_days!r}"
@@ -854,11 +907,24 @@ class CSOClient(BaseClient):
         existed = csv_path.exists() and csv_path.stat().st_size > 0
         stored = _load_existing(csv_path if existed else None)
         info = self.metadata(_stored_table(stored, table))
-        if existed and not force and not filters and _unchanged_since(info, csv_path):
+        held = _held(csv_path)
+        _check_language(csv_path, held.get(_LANGUAGE), _language_of(info, self.lang))
+        latest = _release_text(info.updated)
+        current = latest is not None and held.get(_RELEASE) == latest
+        if current and not force and not filters:
             _log.info("%s is already up to date (%s unchanged)", csv_path, info.code)
             return empty_tidy(dims_of(info))
         _check_columns(stored, info)
-        fresh = self._fetch_after(info, stored, filters, lookback_days=lookback_days)
+        fresh, release = self._fetch_after(
+            info, stored, filters, lookback_days=lookback_days
+        )
+        # The file as a whole holds the release fetched, unless only some of
+        # its series, or only some periods, were asked for. The metadata, which
+        # list the periods to ask for, must be of the same release: with a
+        # cache, either answer can be older than the other.
+        whole = release == latest and (stored.empty or not filters or current)
+        if info.time is not None and info.time.id in resolve_filters(info, filters):
+            whole = False
         dims = dims_of(info)
         keys = _key_columns(info)
         if fresh.empty and existed:
@@ -868,7 +934,8 @@ class CSOClient(BaseClient):
             csv_path,
             fresh,
             keys,
-            [*dims, "date"],
+            # Not by the labels: a reworded one would move the rows that have it.
+            [*keys, "date"],
             value_cols=[c for c in ["date", *dims, "value", "unit"] if c not in keys],
             number_cols=["value"],
         )
@@ -881,6 +948,15 @@ class CSOClient(BaseClient):
                 csv_path,
                 result.rows,
             )
+        if whole or result.written:
+            _record(
+                csv_path,
+                result.rows,
+                {
+                    _RELEASE: release if whole else None,
+                    _LANGUAGE: _language_of(info, self.lang),
+                },
+            )
         return result.changes
 
     def _fetch_after(
@@ -890,47 +966,60 @@ class CSOClient(BaseClient):
         filters: Mapping[str, Any] | None,
         *,
         lookback_days: int | None,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, str | None]:
         """
         This method fetches the slice, keeping rows past each stored series' cutoff.
 
         The cutoff is the latest date ``stored`` holds for the series. With
         ``lookback_days=None`` only rows strictly after it are kept; otherwise
-        rows on or after ``lookback_days`` before it, so revised values can be
-        compared. Series absent from ``stored`` are kept in full. When every
-        series is stored, the fetch starts at the earliest cutoff. Rows
-        without a date have no place around a cutoff: they are all kept, or,
-        with ``lookback_days=None``, those whose period is not stored.
-        Stored rows without a date whose period can be dated take that date
-        with ``lookback_days=None``; otherwise there is then no cutoff, so
-        the caller can fill in their dates.
+        rows on or after ``lookback_days`` before it (or before today, when that
+        is earlier), so revised values can be compared. Without ``filters`` only
+        the series ``stored`` holds are fetched, from the earliest cutoff on;
+        with them, series absent from ``stored`` are kept in full. Rows without
+        a date have no place around a cutoff: they are all kept, or, with
+        ``lookback_days=None``, those whose period is not stored. Stored rows
+        without a date whose period can be dated take that date with
+        ``lookback_days=None``; otherwise there is then no cutoff, so the caller
+        can fill in their dates.
 
         Args:
             info: The table's metadata.
             stored: The stored rows of this table (possibly empty).
-            filters: The slice; the stored codes when ``None``.
+            filters: The slice; the stored series when ``None``.
             lookback_days: Days re-checked before the cutoff, or ``None`` for a
                 strictly-newer cutoff.
 
         Returns:
-            The fetched rows past each series' cutoff, in the tidy shape.
-
+            The fetched rows past each series' cutoff, in the tidy shape, and
+            the release they belong to (see :meth:`_slice`).
         """
         wanted = filters or _stored_filters(info, stored)
         series = _series_columns(info)
         if "period" not in stored.columns:
             stored = stored.assign(period="")
         last_seen = _last_dates(info, stored, date_periods=lookback_days is None)
+        if lookback_days is not None:
+            # A projection is dated years ahead: count back from today instead,
+            # or a new one would replace only the last years of the stored one.
+            today = pd.Timestamp(dt.datetime.now(dt.UTC).date())
+            last_seen = {key: min(last, today) for key, last in last_seen.items()}
         window = pd.Timedelta(days=lookback_days or 0)
         start = None
         if last_seen and not filters:
             start = (min(last_seen.values()) - window).date().isoformat()
-        fresh = self._slice(info, wanted, start=start, keep_undated=True)
+        fresh, release = self._slice(info, wanted, start=start, keep_undated=True)
+        if not filters and not stored.empty:
+            _log_unheld(info, stored)
+        if not filters and not stored.empty and not fresh.empty:
+            # The service answers with every combination of the stored codes; the
+            # file may hold only some of them.
+            held = _series_key(fresh, series).isin(_series_key(stored, series))
+            fresh = fresh[held.to_numpy()].reset_index(drop=True)
         undated = fresh[fresh["date"].isna()]
         if lookback_days is None and not undated.empty and not stored.empty:
             keys = _key_columns(info)
-            held = _series_key(undated, keys).isin(_series_key(stored, keys))
-            fresh = fresh.drop(index=undated.index[held.to_numpy()])
+            known = _series_key(undated, keys).isin(_series_key(stored, keys))
+            fresh = fresh.drop(index=undated.index[known.to_numpy()])
         if not fresh.empty and last_seen:
             cutoff = pd.to_datetime(_series_key(fresh, series).map(last_seen))
             after = (
@@ -940,7 +1029,7 @@ class CSOClient(BaseClient):
             )
             fresh = fresh[(cutoff.isna() | after | fresh["date"].isna()).to_numpy()]
         _log.debug("%d observations past the stored cutoff", len(fresh))
-        return fresh.reset_index(drop=True)
+        return fresh.reset_index(drop=True), release
 
 
 # --------------------------------------------------------------------------- #
@@ -990,9 +1079,16 @@ def _check_status(response: requests.Response, url: str) -> None:
     Raises:
         CSOThrottledError: On HTTP 429.
         BlockedError: If the body is a web page (a bot challenge, a firewall
-            block or a maintenance page), whatever the status.
-        CSOHTTPError: On any other failure status.
+            block or a maintenance page), whatever the status but 413 and 414.
+        CSOHTTPError: On any other failure status; for 413 and 414 it says
+            that the selection is too long.
     """
+    if response.status_code in _TOO_LONG:
+        msg = (
+            "the selection is too long for the service. Name fewer categories "
+            "or periods, or fetch the whole table and cut it afterwards."
+        )
+        raise CSOHTTPError(response.status_code, url, msg)
     text = response.text or ""
     if text.lstrip()[:1] == "<" or "html" in response.headers.get("Content-Type", ""):
         msg = (
@@ -1466,7 +1562,8 @@ def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str
     This function rebuilds the filters of a stored slice from the codes it holds.
 
     A slice fetched with filters is the cross product of the chosen codes, so
-    the stored codes of each dimension give it back.
+    the stored codes of each dimension give it back. A file filled by several
+    calls may hold only some of the combinations: the caller drops the others.
 
     Args:
         info: The table's metadata.
@@ -1484,25 +1581,152 @@ def _stored_filters(info: TableInfo, stored: pd.DataFrame) -> dict[str, list[str
     return filters
 
 
-def _unchanged_since(info: TableInfo, path: Path) -> bool:
+def _release_text(updated: dt.datetime | None) -> str | None:
     """
-    This function tells whether a table was last released before a file was written.
+    This function spells a release time one way, to store and compare it.
+
+    Args:
+        updated: The release time (one without a zone is read as UTC), or
+            ``None``.
+
+    Returns:
+        The time as ISO text, or ``None`` when it is unknown.
+    """
+    if updated is None:
+        return None
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=dt.UTC)
+    return updated.isoformat()
+
+
+def _record_of(path: Path) -> Record | None:
+    """
+    This function reads the provenance record next to a CSV.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The record, or ``None`` when there is none that can be read.
+    """
+    try:
+        return read_record(path)
+    except (OSError, ValueError):
+        return None
+
+
+def _digest(path: Path) -> str:
+    r"""
+    This function hashes a CSV whatever its line ends.
+
+    Git for Windows turns ``"\n"`` into ``"\r\n"`` on a checkout, which does
+    not change the data.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The SHA-256 of its bytes with ``"\n"`` line ends.
+    """
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _held(path: Path) -> dict[str, Any]:
+    """
+    This function returns what is recorded about a stored CSV: its release and language.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The entries of the file's provenance record; empty without a readable
+        record, or when the file is not the one the record describes.
+    """
+    record = _record_of(path)
+    if record is None or not path.is_file() or record.data_sha256 != _digest(path):
+        return {}
+    return record.extra
+
+
+def _record(path: Path, rows: int, entries: dict[str, Any]) -> None:
+    """
+    This function writes a CSV's provenance record, unless it is there already.
+
+    A record without a ``cso_release`` entry was written by something else
+    (wrapkit's ``write_record`` in a replication script, say) and is kept.
+
+    Args:
+        path: The CSV.
+        rows: How many rows it has.
+        entries: The release and the language to record.
+    """
+    record = _record_of(path)
+    if record is not None and _RELEASE not in record.extra:
+        _log.info("%s has a provenance record of its own, which is kept", path)
+    elif _held(path) != entries:
+        write_record(path, (), data_sha256=_digest(path), rows=rows, extra=entries)
+
+
+def _language_of(info: TableInfo, asked: str) -> str:
+    """
+    This function returns the language of a table's labels.
 
     Args:
         info: The table's metadata.
-        path: The file.
+        asked: The language asked for. The CSO answers in English when a table
+            has no Irish metadata.
 
     Returns:
-        ``True`` when the table's ``updated`` time is before the file's
-        modification time.
+        The language the answer names, or ``asked`` when it names none.
     """
-    if info.updated is None:
-        return False
-    updated = info.updated
-    if updated.tzinfo is None:
-        updated = updated.replace(tzinfo=dt.UTC)
-    written = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
-    return updated < written
+    language = (info.raw.get("extension") or {}).get("language") or {}
+    return str(language.get("code") or asked)
+
+
+def _check_language(path: Path, recorded: str | None, language: str) -> None:
+    """
+    This function refuses to update a CSV with labels in another language.
+
+    Only the periods fetched would change language, so one series would end up
+    with labels and units in two. A file without a record is not refused: from
+    its labels alone, another language looks the same as a label that the CSO
+    has reworded.
+
+    Args:
+        path: The CSV.
+        recorded: The language recorded for it, or ``None`` when unknown.
+        language: The language of the table's labels now.
+
+    Raises:
+        ValueError: If the two languages differ.
+    """
+    if recorded is not None and recorded != language:
+        msg = (
+            f"{path} was last updated with labels in the language {recorded!r}, "
+            f"and this client gets them in {language!r}: an update would leave two "
+            f"languages in one series. Use lang={recorded!r}, or write a new file."
+        )
+        raise ValueError(msg)
+
+
+def _log_unheld(info: TableInfo, stored: pd.DataFrame) -> None:
+    """
+    This function logs how many of a table's series the stored rows lack, if any.
+
+    Args:
+        info: The table's metadata.
+        stored: The stored rows, some at least.
+    """
+    held = _series_key(stored, _series_columns(info)).nunique()
+    offered = math.prod(len(d.codes) for d in info.dimensions if d.role != "time")
+    if held < offered:
+        _log.info(
+            "The stored rows hold %d of the %d series of table %s; name others "
+            "in filters to add them",
+            held,
+            offered,
+            info.code,
+        )
 
 
 def _check_columns(stored: pd.DataFrame, info: TableInfo) -> None:

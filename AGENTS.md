@@ -163,6 +163,14 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   (verified: 200, `application/json`, the same values for the same slice). The client uses GET, so
   `BaseClient._send` (wrapkit's retries and throttle) and the disk cache
   apply as for any REST API.
+- A GET of 47,371 characters (the days of `NGSD01` since 2020) got HTTP 414
+  with a web page (25 December 2026); the longest address the service takes is
+  not known. `call` therefore sends a GET first and, after HTTP 413 or 414, the
+  same body as a POST; an address of a length already refused
+  (`_REFUSED_LENGTH`, lowered in the client by each refusal) is not tried
+  again. A POST has been checked live on a small slice only, so do not send as
+  a POST what a GET can fetch. Never answer any other refusal, such as 403,
+  with a POST.
 - Chosen over the RESTful URLs (`https://ws.cso.ie/public/api.restful/
   PxStat.Data.Cube_API.ReadDataset/{table}/{format}/{version}/{lang}`)
   because only JSON-RPC (a) filters a table on the server, by dimension and
@@ -187,7 +195,8 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   (category `index` and `label`; the statistic also has `unit` with `label`,
   `decimals`, `position`), `role` (`metric: ["STATISTIC"]`, `time:
   ["TLIST(M1)"]`), `value` (dense list, `null` for missing: 110 of 240 in
-  `MSA03`), `updated` (`2026-01-15T11:00:00.000Z`), `note` (BBCode
+  `MSA03`), `updated` (`2026-01-15T11:00:00.000Z`; an hour before ten has one
+  digit, as in `2026-09-08T9:48:15.267Z` for `CVS44`), `note` (BBCode
   `[url=...]`, `[b]`), `href` (the PX link), `link.alternate` (CSV 1.0,
   JSON-stat 2.0 and 1.0, XLSX 2007) and `extension` (`matrix`, `language`,
   `contact` with a named statistician, `subject`, `product`, `copyright`,
@@ -277,11 +286,20 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
   and `_label` column per classification (snake-cased dimension label, or id
   on a clash), `period`, `value`, `unit`. Incremental keys are the code
   columns plus `period` (not `date`, which can be `NaT`).
+- **Release a CSV holds**: `update_csv` writes the release time to the CSV's
+  provenance record (`wrapkit.provenance`, entry `cso_release`) when the data
+  and the metadata answers name the same one (with a cache either can be
+  older), and skips the fetch only when the record matches both the file's hash
+  (`data_sha256`, of the bytes with `\n` line ends) and the table's `updated`.
+  Never decide from a file's modification time. A record without that entry is
+  the user's own: never overwrite it. The entry `cso_language` holds the
+  language of the labels, and an update in another one is refused. Never refuse
+  because the labels differ: the CSO may have reworded one.
 - **Secrets**: none are needed today. If a PxStat `SubscriberKey` is ever
   supported, read it from an environment variable; never commit, log or cache
   it.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
-- **Imports**: fire is imported lazily (inside wrapkit's `run`) on purpose.
+- **Imports**: only `cso.cli` imports fire, so `import cso` does not load it.
 
 ## Writing for human readers
 
@@ -319,8 +337,9 @@ them. Write for those readers.
   trimmed answers recorded in `tests/fixtures/` (sources in its
   `NOTICE.md`). Register routes through
   `tests/conftest.py`'s `add_rpc` (which matches the JSON-RPC method, and the
-  table if given, inside the `data` parameter) and `add_cpi`; unregistered
-  requests fail the test. `body_of` decodes what a request sent.
+  table if given, in the `data` parameter of a GET or the body of a POST) and
+  `add_cpi`; unregistered requests fail the test. `body_of` decodes what a
+  request sent.
 - A test that needs another answer edits a `load()`ed fixture in memory; to
   add a fixture, record a small real answer of a CSO-copyright table, trim
   it, replace the `contact` block, store it compactly and list it in

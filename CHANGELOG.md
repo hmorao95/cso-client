@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `update_csv(path)` no longer calls a file up to date because of the time it
+  was last modified. Since 0.1.0 a CSV checked out from Git, copied by a tool
+  that sets a new time, extended with another series or written by
+  `to_csv(end=...)` after a release was reported as current without the
+  periods and revisions it lacked. The release a file holds is now kept next to
+  it, in `<path>.provenance.json`, with a hash of the file; without a matching
+  record the table is fetched.
+- `data()`, the exports and `update_csv()` work on daily tables with a long
+  span. The code of every period travelled in the address of the request, so
+  `data("NGSD01", start="2020")` was refused (HTTP 414) and reported as "a bot
+  challenge, a block or maintenance". When the service refuses an address as too
+  long (HTTP 413 or 414), the same request is now sent as a POST; requests that
+  it answers are sent as before. If it refuses the POST for its length too, a
+  `CSOHTTPError` says so.
+- `update_csv(path)` and `new_observations(path)` without `filters` no longer
+  add series nobody asked for. When a file held two slices (say the index for
+  all items and the inflation rate for food), they also fetched the other
+  combinations of those codes (since 0.1.0), and `update_csv` stored only their
+  last two years. Now only the series in the file are updated, and at log level
+  `INFO` each fetch says how many of the table's series the file holds.
+- `update_csv()` refuses, with a `ValueError`, to update a file in the other
+  language than the one recorded for it. For a table whose dimension names are
+  the same in both, a client with `lang="ga"` used to put Irish labels and units
+  on the last two years of a series and leave the English ones on the rest.
+- `update_csv()` keeps every series in date order. The file was sorted by the
+  labels before the period, so after the CSO reworded a label, or an update in
+  the other language, the last two years could come before the older ones. It is
+  now sorted by the codes and the period, which leaves other files as they are.
+- `update_csv()` replaces a whole projection when the CSO publishes a new one.
+  The look-back was counted from the last stored date: in a table that ran to
+  2057, only the values from 2055 on would be compared, and the file would mix
+  the old projection with the end of the new one. It is now counted from today
+  when the last stored date lies in the future.
+- A table released before ten in the morning has its release time again. The
+  service writes such an hour with one digit (`2026-09-08T9:48:15.267Z`), which
+  could not be read: `updated` was empty, `recent_tables()` listed the table
+  last instead of in order, and `update_csv()` downloaded it on every run.
+- The command line passes text on as typed. `cso search "births, deaths"`
+  searched for `('births', 'deaths')`, `--start 2024.10` began in January
+  instead of October, and a file name such as `2024` was refused.
+- Command output redirected to a file on Windows no longer has a blank line
+  after every row, and on every system the extra one at the end is gone.
+
+**Stored CSVs:**
+
+- Files written so far have no release record, so the next `update_csv()`
+  fetches each of them once, adds what is missing and writes the record. If you
+  keep the CSV in Git, commit the record with it; without it every fresh
+  checkout costs one more request.
+- A file updated with both `lang="en"` and `lang="ga"`, or after the CSO
+  reworded a label, may hold two labels for one code and have its rows out of
+  date order. The figures are right. `update_csv(path, force=True,
+  lookback_days=40000)`, run once with the language you want, corrects both.
+- A file that was filled by calls with different `filters` and then updated
+  without any may hold series that begin about two years before that update.
+  Fetching them again with `filters` does not complete them, because they count
+  as stored. Delete their rows if you do not want them. To complete them, run
+  `update_csv(path, force=True, lookback_days=40000)` once, which fetches the
+  whole history (over a hundred years) of every series in the file.
+- A file with projections that was updated after the CSO published new ones may
+  mix the two. The next `update_csv()` replaces everything from two years ago
+  on; for a projection with an earlier base year, use the same call with
+  `lookback_days=40000`.
+
+### Changed
+
+- `update_csv()` writes a second file, `<path>.provenance.json`, next to the
+  CSV (see above). A provenance record that something else wrote there is left
+  as it is, and the CSV is then fetched at every update.
+- `uv.lock` moves to wrapkit 0.11.8. The requirement stays
+  `wrapkit>=0.11,<0.12`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Fixed
