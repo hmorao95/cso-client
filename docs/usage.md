@@ -48,6 +48,7 @@ What the options mean:
 - `start` and `end` keep the periods between them: `start="2020"`,
   `end="2024-Q2"`, `end="2024-06-15"`. A period (year, quarter, month) covers
   all of it, so `end="2024"` keeps all of 2024; a full date is inclusive.
+  A `start` after the period that `end` names raises a `ValueError`.
   Periods whose time code has no known date (see [Time codes](#time-codes))
   cannot be compared with a bound: they are left out with a `UserWarning` that
   names them, and if the table has no other periods a `ValueError` is raised.

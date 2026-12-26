@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `start` after `end`, such as two exchanged dates, raises a `ValueError`
+  before any request is sent. `data()` returned an empty table, and `to_csv()`,
+  `to_excel()`, `to_parquet()` and their commands replaced an existing file with
+  one that held only the header, without a warning (since 0.1.0). `start` is
+  compared with the last day of the period that `end` names, so
+  `start="2025-03", end="2025"` still works. A `start` after the last published
+  period, without an `end`, still gives an empty table. **A file written with
+  exchanged dates holds only the header: fetch it again.**
+
 ## [0.4.0] - 2026-12-26
 
 ### Fixed

@@ -41,6 +41,20 @@ def test_filters_text_and_dict():
         _filters("statistic")
 
 
+@responses.activate
+def test_start_after_end_keeps_the_file(tmp_path, capsys):
+    """This function checks that ``to-csv`` with exchanged dates fails and leaves the file as it was."""
+    add_cpi()
+    path = tmp_path / "cpi.csv"
+    path.write_bytes(b"the earlier file")
+    with pytest.raises(SystemExit) as excinfo:
+        main(["to-csv", str(path), "CPM01", "--start", "2025", "--end", "2024"])
+    assert excinfo.value.code == 1
+    assert "start (2025) is after end (2024)" in capsys.readouterr().err
+    assert path.read_bytes() == b"the earlier file"
+    assert len(responses.calls) == 0
+
+
 @pytest.mark.parametrize("bad", ["7", 7.5, True])
 def test_whole_numbers(bad):
     """This function checks that only a whole number is accepted."""

@@ -649,11 +649,14 @@ class CSOClient(BaseClient):
 
         Raises:
             TableNotFoundError: If the CSO has no such table.
-            ValueError: If a filter names an unknown dimension or category, a
-                bound cannot be parsed, or a bound is given and none of the
-                periods has a date to compare with it. When only some have
-                none, they are left out with a ``UserWarning`` naming them.
+            ValueError: If ``start`` lies after the period that ``end`` names
+                (no request is sent then), a filter names an unknown dimension
+                or category, a bound cannot be parsed, or a bound is given and
+                none of the periods has a date to compare with it. When only
+                some have none, they are left out with a ``UserWarning`` naming
+                them.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by the helpers
+        _bounds(start, end)  # Exchanged dates are refused before any request.
         whole = not filters and start is None and end is None and last is None
         if whole:
             dataset = self.dataset_raw(table)
@@ -1303,13 +1306,20 @@ def _bounds(
         The first instant of ``start``, and the upper bound with whether it is
         inclusive: a period (year, quarter, month) ends at the exclusive start
         of the next one; a full date is inclusive.
+
+    Raises:
+        ValueError: If ``start`` lies after the period that ``end`` names.
     """
     low = period_start(str(start)) if start is not None else None
     high: tuple[pd.Timestamp, bool] | None = None
     if end is not None:
         label = str(end)
         bound = period_end(label)
-        high = (bound, bound == period_start(label))
+        inclusive = bound == period_start(label)
+        high = (bound, inclusive)
+        if low is not None and (low > bound or (low == bound and not inclusive)):
+            msg = f"start ({start}) is after end ({end})."
+            raise ValueError(msg)
     return low, high
 
 
