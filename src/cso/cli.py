@@ -57,6 +57,8 @@ from cso.client import (
 from cso.exceptions import CSOError  # For the errors reported as one line
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable  # For the names of a filter
+
     import pandas as pd  # For the type of the frames the commands print
     from wrapkit.cache import CacheDir  # For the cache directory type hint
 
@@ -74,6 +76,28 @@ _BOOL_FLAGS = ("wide", "codes", "force", "no_cache")
 _DATE_FORMAT = "%Y-%m-%d"
 
 
+def _refuse_repeated(names: Iterable[str]) -> None:
+    """
+    This function refuses a ``--filters`` that gives the same name twice.
+
+    Args:
+        names: The names as given; blanks around them and case do not count.
+
+    Raises:
+        ValueError: If a name comes twice.
+    """
+    seen: set[str] = set()
+    for name in names:
+        known = name.strip().casefold()
+        if known in seen:
+            msg = (
+                f"--filters names '{name.strip()}' twice. Give several codes of "
+                f"one dimension together, as in '{name.strip()}=code1,code2'."
+            )
+            raise ValueError(msg)
+        seen.add(known)
+
+
 def _filters(value: Any) -> dict[str, Any] | None:
     """
     This function reads the ``--filters`` flag.
@@ -89,13 +113,16 @@ def _filters(value: Any) -> dict[str, Any] | None:
         Dimension to categories, or ``None`` for no filter.
 
     Raises:
-        ValueError: If a text part has no ``=``, or a name comes twice.
+        ValueError: If a text part has no ``=``, or a name comes twice. In a
+            dict only names that differ in case or blanks can be seen twice:
+            Python keeps the last of two equal ones.
     """
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if isinstance(value, dict):
+        _refuse_repeated(str(k) for k in value)
         return {str(k): v for k, v in value.items()}
-    filters: dict[str, Any] = {}
+    pairs: list[tuple[str, str]] = []
     for part in str(value).split(";"):
         if not part.strip():
             continue
@@ -106,15 +133,9 @@ def _filters(value: Any) -> dict[str, Any] | None:
                 f"got {value!r}."
             )
             raise ValueError(msg)
-        name = key.strip()
-        if name.casefold() in {known.casefold() for known in filters}:
-            msg = (
-                f"--filters names '{name}' twice. Give several codes of one "
-                f"dimension as '{name}=code1,code2'."
-            )
-            raise ValueError(msg)
-        filters[name] = codes
-    return filters or None
+        pairs.append((key.strip(), codes))
+    _refuse_repeated(name for name, _ in pairs)
+    return dict(pairs) or None
 
 
 def _whole(value: Any, flag: str) -> int:

@@ -14,13 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `to_excel()`, `to_parquet()` and their commands replaced an existing file with
   one that held only the header, without a warning (since 0.1.0). `start` is
   compared with the last day of the period that `end` names, so
-  `start="2025-03", end="2025"` still works. A `start` after the last published
-  period, without an `end`, still gives an empty table. **A file written with
-  exchanged dates holds only the header: fetch it again.**
+  `start="2025-03", end="2025"` still works. Other bounds that select no
+  published period, such as a `start` after the last one, still give an empty
+  table, and a file written with them still holds only the header. **A file
+  written with exchanged dates holds only the header: fetch it again.**
 - `--filters` with the same name twice, such as `"Sex=1;Sex=2"`, is an error. It
   kept the last one without a message, so the output lacked what was asked for
-  first. Give several codes as `"Sex=1,2"`. Output made with a repeated name
-  lacks the codes of the first one: run the command again.
+  first; with another case, `"Sex=1;sex=2"`, the output was empty. Give several
+  codes as `"Sex=1,2"`. Output made with a repeated name lacks codes that were
+  asked for: run the command again. In a dict, `"{Sex: 1, Sex: 2}"`, two equal
+  names cannot be seen, and the last one counts.
 
 ## [0.4.0] - 2026-12-26
 
