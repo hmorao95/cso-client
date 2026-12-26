@@ -41,6 +41,39 @@ def test_filters_text_and_dict():
         _filters("statistic")
 
 
+@pytest.mark.parametrize("name", ["Sex", " sex ", "SEX"])
+def test_filters_refuse_a_name_given_twice(name):
+    """This function checks that a repeated name is an error that shows the form for several codes."""
+    text = name.strip()
+    with pytest.raises(
+        ValueError, match=f"--filters names '{text}' twice.*'{text}=code1,code2'"
+    ):
+        _filters(f"sex=1;age=5;{name}=2")
+    assert _filters("sex=1,2;age=5") == {"sex": "1,2", "age": "5"}
+
+
+@pytest.mark.parametrize("name", [" sex ", "SEX"])
+def test_filters_refuse_a_name_given_twice_in_a_dict(name):
+    """This function checks that a dict whose names differ only in case or blanks is refused too."""
+    with pytest.raises(ValueError, match=f"--filters names '{name.strip()}' twice"):
+        _filters({"sex": 1, "age": 5, name: 2})
+    assert _filters({"sex": [1, 2], "age": 5}) == {"sex": [1, 2], "age": 5}
+
+
+@responses.activate
+def test_start_after_end_keeps_the_file(tmp_path, capsys):
+    """This function checks that ``to-csv`` with exchanged dates fails and leaves the file as it was."""
+    add_cpi()
+    path = tmp_path / "cpi.csv"
+    path.write_bytes(b"the earlier file")
+    with pytest.raises(SystemExit) as excinfo:
+        main(["to-csv", str(path), "CPM01", "--start", "2025", "--end", "2024"])
+    assert excinfo.value.code == 1
+    assert "start (2025) is after end (2024)" in capsys.readouterr().err
+    assert path.read_bytes() == b"the earlier file"
+    assert len(responses.calls) == 0
+
+
 @pytest.mark.parametrize("bad", ["7", 7.5, True])
 def test_whole_numbers(bad):
     """This function checks that only a whole number is accepted."""

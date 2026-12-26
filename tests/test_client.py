@@ -17,7 +17,11 @@ from cso import (
     CSOThrottledError,  # For the throttling error
     TableNotFoundError,  # For the unknown-table error
 )
-from cso.client import _day, _values  # For the date and filter-value helpers under test
+from cso.client import (  # The helpers under test
+    _bounds,  # For the start and end bounds
+    _day,  # For dates
+    _values,  # For filter values
+)
 from tests.conftest import (
     BASE,  # For the service URL
     COLLECTION,  # For the collection method name
@@ -312,6 +316,58 @@ def test_start_end_and_last_select_periods(client):
     # The served slice holds Jul-Dec; the bounds also trim it client-side.
     assert frame["period"].min() == "202507"
     assert frame["date"].max() == pd.Timestamp("2025-12-01")
+
+
+@responses.activate
+@pytest.mark.parametrize("writer", ["to_csv", "to_excel", "to_parquet"])
+def test_start_after_end_is_refused_before_any_request(client, tmp_path, writer):
+    """This function checks that exchanged bounds raise, ask for nothing and leave an existing file as it was."""
+    add_cpi()
+    path = tmp_path / "cpi.xlsx"
+    path.write_bytes(b"the earlier file")
+    with pytest.raises(ValueError, match=r"start \(2025-06\) is after end \(2024\)"):
+        getattr(client, writer)(path, "CPM01", CPI_FILTERS, start="2025-06", end="2024")
+    assert path.read_bytes() == b"the earlier file"
+    assert len(responses.calls) == 0
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026", "2025"),
+        ("2025-Q3", "2025-06"),
+        ("2025-07-01", "2025-Q2"),
+        ("2025-06-16", "2025-06-15"),
+    ],
+)
+def test_bounds_refuse_a_start_after_the_period_of_end(start, end):
+    """This function checks that a start is refused from the first day after the end's period on."""
+    with pytest.raises(ValueError, match="is after end"):
+        _bounds(start, end)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2025", "2025"),
+        ("2025-03", "2025"),
+        ("2025-12-31", "2025"),
+        ("2025-06-30", "2025-Q2"),
+        ("2025-06-15", "2025-06-15"),
+    ],
+)
+def test_bounds_accept_a_start_within_the_period_of_end(start, end):
+    """This function checks that a start may lie anywhere in the period that ``end`` names."""
+    low, _ = _bounds(start, end)
+    assert low == pd.Timestamp(start)
+
+
+@responses.activate
+def test_start_and_end_in_the_same_period(client):
+    """This function checks that the same month as start and end returns that month."""
+    add_cpi()
+    frame = client.data("CPM01", CPI_FILTERS, start="2025-09", end="2025-09")
+    assert set(frame["period"]) == {"202509"}
 
 
 @responses.activate
