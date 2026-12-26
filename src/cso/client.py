@@ -19,10 +19,11 @@ from __future__ import annotations  # For postponed evaluation of annotations
 import datetime as dt  # For release dates and the ``since`` date
 import hashlib  # For checking that a file is the one its record describes
 import json  # For the JSON-RPC request body and its log line
+import math  # For the number of series a table has
 import warnings  # For naming the periods a bound cannot place
 from collections.abc import Iterable  # For filter values that may be iterables
-from pathlib import Path  # For output file paths
 from functools import partial  # For the options a GET and a POST share
+from pathlib import Path  # For output file paths
 from types import MappingProxyType  # For the read-only per-endpoint limits
 from typing import (
     TYPE_CHECKING,  # For imports needed only by the type checker
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
     import polars as pl  # For the polars return type
     import requests  # For the session type hint
     from wrapkit.cache import CacheDir  # For the cache directory type hint
+    from wrapkit.provenance import Record  # For the record next to a stored CSV
 
     from cso.models import Dimension  # For the dimension type hints
 
@@ -151,8 +153,10 @@ _TOO_LONG = frozenset({413, 414})
 _REFUSED_LENGTH = 47_371
 # How many codes an unknown-category error lists.
 _SHOWN_CODES = 8
-# The entry of a CSV's provenance record that names the release it holds.
+# The entries of a CSV's provenance record that name the release it holds and
+# the language of its labels.
 _RELEASE = "cso_release"
+_LANGUAGE = "cso_language"
 
 # The package logger. As a library it only emits records; its NullHandler keeps
 # them silent until an application (or the CLI, see ``cso.cli``) attaches
@@ -240,13 +244,13 @@ class CSOClient(BaseClient):
             msg = f"lang must be one of {', '.join(LANGUAGES)}, got {lang!r}."
             raise ValueError(msg)
         self.lang = language
+        # An address at least this long is sent as a POST; lowered when the
+        # service refuses a shorter one (see ``call``).
+        self._refused_length = _REFUSED_LENGTH
         # BaseClient builds the session (closed by ``close`` only when it made
         # it), the User-Agent, the cache and two throttles, each shared by
         # every client in the process: ``_throttle``, for the calls PxStat
         # does not throttle (RATE_LIMIT, key ``ws.cso.ie``), and the strict
-        # An address at least this long is sent as a POST; lowered when the
-        # service refuses a shorter one (see ``call``).
-        self._refused_length = _REFUSED_LENGTH
         # "cube" one (``rate_limits``), built on the first data or metadata
         # call, at the caller's rate only when that is slower than
         # CUBE_RATE_LIMIT. Retries wait their turn; cache hits do not.
@@ -354,7 +358,7 @@ class CSOClient(BaseClient):
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _check and _result_of
         body = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
         query = [("data", json.dumps(body, ensure_ascii=False, separators=(",", ":")))]
-        fits = len(f"{self.base_url}?{urlencode(query)}") <= _LONGEST_ADDRESS
+        length = len(f"{self.base_url}?{urlencode(query)}")
         # Only answers that found something are cached (see ``_cacheable``).
         send = partial(
             self._send,
@@ -857,22 +861,25 @@ class CSOClient(BaseClient):
         revises recent figures: new periods are appended and revised values (or
         labels and units) overwrite the stored ones; older history is kept as
         stored. Series that ``filters`` name and the file lacks are added in
-        full; without ``filters`` no series is added. Periods whose code has no
+        full; without ``filters`` no series is added, a category new to the
+        table included. Periods whose code has no
         known date are compared on every fetch. A file that holds rows without a
         date for periods that can be dated (written by version 0.2.0 or earlier)
         is fetched once in full to fill the dates in; those rows count as
         revised. The file is left untouched when nothing is new or revised. The
         update is wrapkit's ``update_frame``: the file is sorted by the table's
-        dimensions and date and has the same bytes on every run, and a stored
+        codes and period and has the same bytes on every run, and a stored
         file with other columns raises
         ``wrapkit.incremental.SchemaChangeError``.
 
-        The release a file holds is kept next to it, in the provenance record
-        ``<path>.provenance.json``, with the file's SHA-256. Keep the two
-        together (in Git, too). A file without a record (written by version
+        The release a file holds and the language of its labels are kept next
+        to it, in wrapkit's provenance record ``<path>.provenance.json``, with
+        a hash of the file (line ends aside, which Git may change). Keep the
+        two together (in Git, too). A file without a record (written by version
         0.3.0 or earlier, or by :meth:`to_csv`), or changed since it was
         recorded, is fetched. The file's modification time plays no part: a
-        Git checkout or a copy resets it.
+        Git checkout or a copy resets it. A provenance record that something
+        else wrote is left as it is, and the file is then fetched every time.
 
         Args:
             path: The CSV file to create or update.
@@ -890,7 +897,8 @@ class CSOClient(BaseClient):
             The rows newly added or revised (empty when the file was current).
 
         Raises:
-            ValueError: If ``lookback_days`` is negative.
+            ValueError: If ``lookback_days`` is negative, or the file is
+                recorded as holding labels in the other language.
         """
         if lookback_days < 0:
             msg = f"lookback_days must be zero or more, got {lookback_days!r}"
@@ -899,8 +907,10 @@ class CSOClient(BaseClient):
         existed = csv_path.exists() and csv_path.stat().st_size > 0
         stored = _load_existing(csv_path if existed else None)
         info = self.metadata(_stored_table(stored, table))
-        latest, held = _release_text(info.updated), _held_release(csv_path)
-        current = held is not None and held == latest
+        held = _held(csv_path)
+        _check_language(csv_path, held.get(_LANGUAGE), _language_of(info, self.lang))
+        latest = _release_text(info.updated)
+        current = latest is not None and held.get(_RELEASE) == latest
         if current and not force and not filters:
             _log.info("%s is already up to date (%s unchanged)", csv_path, info.code)
             return empty_tidy(dims_of(info))
@@ -924,7 +934,8 @@ class CSOClient(BaseClient):
             csv_path,
             fresh,
             keys,
-            [*dims, "date"],
+            # Not by the labels: a reworded one would move the rows that have it.
+            [*keys, "date"],
             value_cols=[c for c in ["date", *dims, "value", "unit"] if c not in keys],
             number_cols=["value"],
         )
@@ -937,8 +948,15 @@ class CSOClient(BaseClient):
                 csv_path,
                 result.rows,
             )
-        if whole and release is not None and _held_release(csv_path) != release:
-            write_record(csv_path, (), rows=result.rows, extra={_RELEASE: release})
+        if whole or result.written:
+            _record(
+                csv_path,
+                result.rows,
+                {
+                    _RELEASE: release if whole else None,
+                    _LANGUAGE: _language_of(info, self.lang),
+                },
+            )
         return result.changes
 
     def _fetch_after(
@@ -990,6 +1008,8 @@ class CSOClient(BaseClient):
         if last_seen and not filters:
             start = (min(last_seen.values()) - window).date().isoformat()
         fresh, release = self._slice(info, wanted, start=start, keep_undated=True)
+        if not filters and not stored.empty:
+            _log_unheld(info, stored)
         if not filters and not stored.empty and not fresh.empty:
             # The service answers with every combination of the stored codes; the
             # file may hold only some of them.
@@ -1579,27 +1599,134 @@ def _release_text(updated: dt.datetime | None) -> str | None:
     return updated.isoformat()
 
 
-def _held_release(path: Path) -> str | None:
+def _record_of(path: Path) -> Record | None:
     """
-    This function tells which release of its table a stored CSV holds.
+    This function reads the provenance record next to a CSV.
 
     Args:
         path: The CSV.
 
     Returns:
-        The release (see :func:`_release_text`) in the file's provenance
-        record; ``None`` without a readable record, or when the file is not
-        the one the record describes.
+        The record, or ``None`` when there is none that can be read.
     """
     try:
-        record = read_record(path)
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return read_record(path)
     except (OSError, ValueError):
         return None
-    release = record.extra.get(_RELEASE)
-    if record.file_sha256 != digest or not isinstance(release, str):
-        return None
-    return release
+
+
+def _digest(path: Path) -> str:
+    r"""
+    This function hashes a CSV whatever its line ends.
+
+    Git for Windows turns ``"\n"`` into ``"\r\n"`` on a checkout, which does
+    not change the data.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The SHA-256 of its bytes with ``"\n"`` line ends.
+    """
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _held(path: Path) -> dict[str, Any]:
+    """
+    This function returns what is recorded about a stored CSV: its release and language.
+
+    Args:
+        path: The CSV.
+
+    Returns:
+        The entries of the file's provenance record; empty without a readable
+        record, or when the file is not the one the record describes.
+    """
+    record = _record_of(path)
+    if record is None or not path.is_file() or record.data_sha256 != _digest(path):
+        return {}
+    return record.extra
+
+
+def _record(path: Path, rows: int, entries: dict[str, Any]) -> None:
+    """
+    This function writes a CSV's provenance record, unless it is there already.
+
+    A record without a ``cso_release`` entry was written by something else
+    (wrapkit's ``write_record`` in a replication script, say) and is kept.
+
+    Args:
+        path: The CSV.
+        rows: How many rows it has.
+        entries: The release and the language to record.
+    """
+    record = _record_of(path)
+    if record is not None and _RELEASE not in record.extra:
+        _log.info("%s has a provenance record of its own, which is kept", path)
+    elif _held(path) != entries:
+        write_record(path, (), data_sha256=_digest(path), rows=rows, extra=entries)
+
+
+def _language_of(info: TableInfo, asked: str) -> str:
+    """
+    This function returns the language of a table's labels.
+
+    Args:
+        info: The table's metadata.
+        asked: The language asked for. The CSO answers in English when a table
+            has no Irish metadata.
+
+    Returns:
+        The language the answer names, or ``asked`` when it names none.
+    """
+    language = (info.raw.get("extension") or {}).get("language") or {}
+    return str(language.get("code") or asked)
+
+
+def _check_language(path: Path, recorded: str | None, language: str) -> None:
+    """
+    This function refuses to update a CSV with labels in another language.
+
+    Only the periods fetched would change language, so one series would end up
+    with labels and units in two. A file without a record is not refused: from
+    its labels alone, another language looks the same as a label that the CSO
+    has reworded.
+
+    Args:
+        path: The CSV.
+        recorded: The language recorded for it, or ``None`` when unknown.
+        language: The language of the table's labels now.
+
+    Raises:
+        ValueError: If the two languages differ.
+    """
+    if recorded is not None and recorded != language:
+        msg = (
+            f"{path} was last updated with labels in the language {recorded!r}, "
+            f"and this client gets them in {language!r}: an update would leave two "
+            f"languages in one series. Use lang={recorded!r}, or write a new file."
+        )
+        raise ValueError(msg)
+
+
+def _log_unheld(info: TableInfo, stored: pd.DataFrame) -> None:
+    """
+    This function logs how many of a table's series the stored rows lack, if any.
+
+    Args:
+        info: The table's metadata.
+        stored: The stored rows, some at least.
+    """
+    held = _series_key(stored, _series_columns(info)).nunique()
+    offered = math.prod(len(d.codes) for d in info.dimensions if d.role != "time")
+    if held < offered:
+        _log.info(
+            "The stored rows hold %d of the %d series of table %s; name others "
+            "in filters to add them",
+            held,
+            offered,
+            info.code,
+        )
 
 
 def _check_columns(stored: pd.DataFrame, info: TableInfo) -> None:

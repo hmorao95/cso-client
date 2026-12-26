@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that sets a new time, extended with another series or written by
   `to_csv(end=...)` after a release was reported as current without the
   periods and revisions it lacked. The release a file holds is now kept next to
-  it, in `<path>.provenance.json`, with the file's hash; without a matching
+  it, in `<path>.provenance.json`, with a hash of the file; without a matching
   record the table is fetched.
 - `data()`, the exports and `update_csv()` work on daily tables with a long
   span. The code of every period travelled in the address of the request, so
@@ -27,7 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   add series nobody asked for. When a file held two slices (say the index for
   all items and the inflation rate for food), they also fetched the other
   combinations of those codes (since 0.1.0), and `update_csv` stored only their
-  last two years. Now only the series in the file are updated.
+  last two years. Now only the series in the file are updated, and at log level
+  `INFO` each fetch says how many of the table's series the file holds.
+- `update_csv()` refuses, with a `ValueError`, to update a file in the other
+  language than the one recorded for it. For a table whose dimension names are
+  the same in both, a client with `lang="ga"` used to put Irish labels and units
+  on the last two years of a series and leave the English ones on the rest.
+- `update_csv()` keeps every series in date order. The file was sorted by the
+  labels before the period, so after the CSO reworded a label, or an update in
+  the other language, the last two years could come before the older ones. It is
+  now sorted by the codes and the period, which leaves other files as they are.
 - `update_csv()` replaces a whole projection when the CSO publishes a new one.
   The look-back was counted from the last stored date: in a table that ran to
   2057, only the values from 2055 on would be compared, and the file would mix
@@ -49,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fetches each of them once, adds what is missing and writes the record. If you
   keep the CSV in Git, commit the record with it; without it every fresh
   checkout costs one more request.
+- A file updated with both `lang="en"` and `lang="ga"`, or after the CSO
+  reworded a label, may hold two labels for one code and have its rows out of
+  date order. The figures are right. `update_csv(path, force=True,
+  lookback_days=40000)`, run once with the language you want, corrects both.
 - A file that was filled by calls with different `filters` and then updated
   without any may hold series that begin about two years before that update.
   Fetching them again with `filters` does not complete them, because they count
@@ -63,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `update_csv()` writes a second file, `<path>.provenance.json`, next to the
-  CSV (see above).
+  CSV (see above). A provenance record that something else wrote there is left
+  as it is, and the CSV is then fetched at every update.
 - `uv.lock` moves to wrapkit 0.11.8. The requirement stays
   `wrapkit>=0.11,<0.12`.
 

@@ -289,9 +289,12 @@ and by reading the PxStat source on GitHub (`CSOIreland/PxStat`, MIT).
 - **Release a CSV holds**: `update_csv` writes the release time to the CSV's
   provenance record (`wrapkit.provenance`, entry `cso_release`) when the data
   and the metadata answers name the same one (with a cache either can be
-  older), and skips the fetch only when the record matches both the file's
-  SHA-256 and the table's `updated`. Never decide from a file's modification
-  time.
+  older), and skips the fetch only when the record matches both the file's hash
+  (`data_sha256`, of the bytes with `\n` line ends) and the table's `updated`.
+  Never decide from a file's modification time. A record without that entry is
+  the user's own: never overwrite it. The entry `cso_language` holds the
+  language of the labels, and an update in another one is refused. Never refuse
+  because the labels differ: the CSO may have reworded one.
 - **Secrets**: none are needed today. If a PxStat `SubscriberKey` is ever
   supported, read it from an environment variable; never commit, log or cache
   it.

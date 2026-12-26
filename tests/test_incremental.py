@@ -3,6 +3,8 @@
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import datetime as dt  # For the current year
+import hashlib  # For recording a file as an earlier run left it
+import logging  # For the level of the log lines
 import shutil  # For copying a stored file
 
 import pandas as pd  # For reading the updated CSV
@@ -11,6 +13,7 @@ import responses  # For mocking the service's answers
 from wrapkit.incremental import SchemaChangeError  # For the column-change error
 from wrapkit.io import write_frame  # For writing a file as an earlier run left it
 from wrapkit.provenance import (
+    read_record,  # For the record a script of the user's wrote
     record_path,  # For the record next to a file
     write_record,  # For recording an earlier release
 )
@@ -428,6 +431,37 @@ def test_an_edited_file_is_fetched(client, tmp_path):
     assert client.update_csv(path)["period"].tolist() == ["202512"]
 
 
+@responses.activate
+def test_other_line_ends_are_the_same_file(client, tmp_path):
+    """This function checks that a file whose line ends Git changed on a checkout is still current, its record too."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.update_csv(path, "TST01")
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    record = record_path(path).read_bytes()
+    responses.calls.reset()
+
+    assert client.update_csv(path).empty
+    assert _methods() == ["ReadMetadata"]
+    assert record_path(path).read_bytes() == record
+
+
+@responses.activate
+def test_a_record_of_something_else_is_kept(client, tmp_path):
+    """This function checks that a provenance record a script wrote is not replaced, and vouches for nothing."""
+    _release_second()
+    path = tmp_path / "months.csv"
+    client.to_csv(path, "TST01", end="2025-10")
+    write_record(path, client.recorder.retrievals(), extra={"paper": "A"})
+    record = read_record(path)
+
+    assert client.update_csv(path)["period"].tolist() == MONTHS[1:]
+    assert client.update_csv(path).empty
+    assert _methods()[-2:] == ["ReadMetadata", "ReadDataset"]
+    assert read_record(path) == record
+    assert record.retrievals
+
+
 @pytest.mark.parametrize("text", ["", "{}", "[1]", "not JSON"])
 @responses.activate
 def test_an_unreadable_record_is_no_record(client, tmp_path, text):
@@ -453,7 +487,9 @@ def test_one_series_does_not_make_the_whole_file_current(client, tmp_path):
     held = frame[(frame["statistic"] == "CPM01C07") & (frame["period"] <= "202510")]
     path = tmp_path / "cpi.csv"
     write_frame(held, path, "csv")
-    write_record(path, (), extra={"cso_release": "2025-11-13T11:00:00+00:00"})
+    entries = {"cso_release": "2025-11-13T11:00:00+00:00", "cso_language": "en"}
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    write_record(path, (), data_sha256=digest, extra=entries)
     add_rpc(METADATA, "metadata_cpm01")
     add_rpc(DATASET, _only(load("dataset_cpm01_slice"), "CPM01C08"))
     client.update_csv(path, "CPM01", index)
@@ -520,6 +556,69 @@ def test_cached_metadata_do_not_make_the_file_current(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# The language of a file
+# --------------------------------------------------------------------------- #
+
+
+def _serve_msa03(language, label):
+    """This function serves ``MSA03`` in a language, its statistics' label included."""
+    responses.reset()
+    data = load("dataset_msa03")
+    cube = data["result"]
+    cube["extension"]["language"]["code"] = language
+    labels = cube["dimension"]["STATISTIC"]["category"]["label"]
+    labels.update(dict.fromkeys(labels, label))
+    add_rpc(METADATA, data)
+    add_rpc(DATASET, data)
+
+
+@pytest.mark.parametrize("filters", [None, {"time": "2025"}])
+@responses.activate
+def test_an_update_in_the_other_language_is_refused(client, tmp_path, filters):
+    """This function checks that a file with English labels does not get Irish ones for its last years."""
+    _serve_msa03("en", "Services")
+    path = tmp_path / "services.csv"
+    client.update_csv(path, "MSA03", filters)
+    before = path.read_bytes()
+    _serve_msa03("ga", "Seirbhísí")
+
+    with pytest.raises(ValueError, match="two languages in one series"):
+        CSOClient(lang="ga").update_csv(path, force=True)
+    assert path.read_bytes() == before
+
+
+@responses.activate
+def test_a_table_without_irish_labels_is_updated(client, tmp_path):
+    """This function checks that the language of the answer counts, not the one asked for."""
+    _serve_msa03("en", "Services")
+    path = tmp_path / "services.csv"
+    client.update_csv(path, "MSA03")
+
+    # The service answers in English when a table has no Irish metadata.
+    assert CSOClient(lang="ga").update_csv(path, force=True).empty
+
+
+@responses.activate
+def test_a_reworded_label_leaves_the_file_in_date_order(client, tmp_path):
+    """This function checks that rows with a new label stay in their place, and that a long look-back renews the rest."""
+    _serve_msa03("en", "Services")
+    path = tmp_path / "services.csv"
+    client.update_csv(path, "MSA03")
+    codes = ["statistic", "nace_rev_2_sector", "period"]
+    order = pd.read_csv(path, dtype=str)[codes]
+    _serve_msa03("en", "A better name")
+    record_path(path).unlink()  # as version 0.3.0 left it
+
+    client.update_csv(path)
+
+    stored = pd.read_csv(path, dtype=str)
+    assert set(stored["statistic_label"]) == {"Services", "A better name"}
+    assert stored[codes].equals(order)
+    client.update_csv(path, force=True, lookback_days=40000)
+    assert set(pd.read_csv(path)["statistic_label"]) == {"A better name"}
+
+
+# --------------------------------------------------------------------------- #
 # Files with several slices
 # --------------------------------------------------------------------------- #
 
@@ -532,7 +631,7 @@ def _two_slices(client):
 
 
 @responses.activate
-def test_only_stored_combinations_are_updated(client, tmp_path):
+def test_only_stored_combinations_are_updated(client, tmp_path, caplog):
     """This function checks that a file with two slices does not gain the other combinations of their codes."""
     add_rpc(METADATA, "metadata_cpm01")
     add_rpc(DATASET, "dataset_cpm01_slice")
@@ -541,12 +640,16 @@ def test_only_stored_combinations_are_updated(client, tmp_path):
     held[held["period"] < "202512"].to_csv(path, index=False)
 
     assert len(client.new_observations(path)) == 2
-    changed = client.update_csv(path, lookback_days=31)
+    with caplog.at_level(logging.INFO, logger="cso"):
+        changed = client.update_csv(path, lookback_days=31)
 
     assert changed["period"].tolist() == ["202512", "202512"]
     stored = pd.read_csv(path, dtype={"commodity_group": str})
     series = stored.groupby(["statistic", "commodity_group"]).size()
     assert series.to_dict() == {("CPM01C07", "01"): 6, ("CPM01C08", "-"): 6}
+    # The table has 8 statistics for each commodity group.
+    groups = len(client.metadata("CPM01").dimension("commodity_group").codes)
+    assert f"hold 2 of the {8 * groups} series of table CPM01" in caplog.text
 
 
 @responses.activate
