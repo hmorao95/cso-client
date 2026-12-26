@@ -22,7 +22,7 @@ from cso.models import (
 from cso.periods import period_date  # For the public API
 
 # Keep in sync with [project.version] in pyproject.toml and CITATION.cff.
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 # __all__ defines the supported API and what `from cso import *` exposes.
 __all__ = [
